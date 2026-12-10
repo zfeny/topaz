@@ -3,7 +3,9 @@ import { resolve } from "node:path";
 import { serveStatic } from "hono/bun";
 import { eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
+import { signSession, timingSafeMatch, verifySession } from "./auth";
 import type { DB } from "./db";
 import { accounts, journalEntries, postings, subtypes } from "./db/schema";
 import { runMonthlyDepreciation } from "./engine/depreciation";
@@ -27,8 +29,19 @@ async function body(c: Context) {
     throw error;
   }
 }
-export function createApp(db: DB) {
+export function createApp(db: DB, options: { authToken?: string } = {}) {
   const app = new Hono();
+  const authToken = options.authToken?.trim() || undefined;
+  const isHttps = (c: Context) =>
+    c.req.header("x-forwarded-proto") === "https" || c.req.url.startsWith("https://");
+  const isAuthorized = (c: Context) => {
+    if (!authToken) return true;
+    const authHeader = c.req.header("Authorization");
+    if (authHeader?.startsWith("Bearer ")) {
+      return timingSafeMatch(authHeader.slice(7).trim(), authToken);
+    }
+    return verifySession(getCookie(c, "topaz_session"), authToken);
+  };
   app.onError((err, c) => {
     if (err instanceof z.ZodError) return c.json({ error: "Invalid input", issues: err.issues }, 400);
     if (err instanceof FxUnavailable) return c.json({ error: err.message }, 503);
@@ -37,6 +50,32 @@ export function createApp(db: DB) {
     return c.json({ error: "Internal server error" }, 500);
   });
   app.get("/healthz", c => c.json({ ok: true, version }));
+  app.get("/api/auth/status", c => c.json({ authEnabled: Boolean(authToken), authenticated: isAuthorized(c) }));
+  app.post("/api/auth/login", async c => {
+    if (!authToken) return c.json({ ok: true });
+    const { token } = z.strictObject({ token: z.string().min(1) }).parse(await body(c));
+    if (!timingSafeMatch(token, authToken)) return c.json({ error: "Invalid access token" }, 401);
+    setCookie(c, "topaz_session", signSession(authToken), {
+      httpOnly: true,
+      sameSite: "Lax",
+      path: "/",
+      maxAge: 30 * 24 * 3600,
+      secure: isHttps(c),
+    });
+    return c.json({ ok: true });
+  });
+  app.post("/api/auth/logout", c => {
+    deleteCookie(c, "topaz_session", { path: "/" });
+    return c.json({ ok: true });
+  });
+  app.use("/api/*", async (c, next) => {
+    if (c.req.path.startsWith("/api/auth/") || isAuthorized(c)) return next();
+    return c.json({ error: "Authentication required" }, 401);
+  });
+  app.use("/mcp", async (c, next) => {
+    if (isAuthorized(c)) return next();
+    return c.json({ error: "Authentication required" }, 401);
+  });
   app.get("/api/health", c => c.json({ ok: true, version }));
   app.get("/api/bootstrap", c => {
     const input = z.strictObject({ month, asOfDate: date }).parse(c.req.query());

@@ -56,6 +56,7 @@ type Props = {
   archived: boolean;
   setArchived: (value: boolean) => void;
   done: (notice: Notice) => void;
+  onLock?: () => void;
 };
 
 export function Settings({
@@ -63,6 +64,7 @@ export function Settings({
   archived,
   setArchived,
   done,
+  onLock,
 }: Props) {
   const { t, accountName, locale, setLocale } = useI18n();
   const paymentAccounts = accounts.filter((a) => funds(a) && !a.isArchived);
@@ -218,6 +220,13 @@ export function Settings({
           </div>
         </dl>
         {version?.error && <Alert>{version.error}</Alert>}
+        {onLock && (
+          <div className="settings-actions">
+            <button type="button" className="secondary" onClick={onLock}>
+              {t("Lock ledger")}
+            </button>
+          </div>
+        )}
       </section>
     </div>
   );

@@ -864,6 +864,59 @@ dialog > .section-heading {
     color: #ffda91;
     font-weight: 600;
   }
+  .unlock-shell {
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    background: #f5f3ea;
+  }
+  .unlock-card {
+    width: min(100%, 400px);
+    padding: 28px;
+    display: grid;
+    gap: 14px;
+  }
+  .unlock-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font: 700 22px/1 var(--display);
+    color: #252a22;
+  }
+  .unlock-brand span {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: #f0bd62;
+    color: #2f3022;
+  }
+  .unlock-card h1 {
+    margin: 4px 0 0;
+    font-size: 20px;
+  }
+  .unlock-card p {
+    margin: 0;
+    color: #5f6557;
+    font-size: 13px;
+  }
+  .unlock-card label {
+    display: grid;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .unlock-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .unlock-lang {
+    width: 112px;
+  }
   .mobile-nav,
   .mobile-brand {
     display: none;

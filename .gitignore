@@ -4,6 +4,7 @@ web/dist/
 .env*
 *.db
 *.sqlite*
+*.auth-token
 .DS_Store
 *.log
 coverage/

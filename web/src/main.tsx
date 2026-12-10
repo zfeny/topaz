@@ -111,7 +111,94 @@ function Transactions({
     </div>
   );
 }
+function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
+  const { t, locale, setLocale } = useI18n();
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api("auth/login", { token: token.trim() });
+      onUnlocked();
+    } catch (err) {
+      setError(err instanceof Error ? t(err.message) : t("Invalid access token"));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="unlock-shell">
+      <form className="panel unlock-card" onSubmit={submit}>
+        <div className="unlock-brand">
+          <span>
+            <Gem size={24} />
+          </span>
+          <strong>Topaz</strong>
+        </div>
+        <h1>{t("Unlock Topaz")}</h1>
+        <p>{t("Enter your access token to view and manage your ledger.")}</p>
+        <label>
+          {t("Access token")}
+          <input
+            type="password"
+            autoFocus
+            autoComplete="current-password"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            required
+          />
+        </label>
+        {error && <Alert>{error}</Alert>}
+        <div className="unlock-actions">
+          <button className="primary" disabled={busy}>
+            {busy ? t("Unlocking…") : t("Unlock")}
+          </button>
+          <div className="lang-switch unlock-lang" role="group" aria-label={t("Language")}>
+            <button type="button" aria-pressed={locale === "en"} onClick={() => setLocale("en")}>
+              EN
+            </button>
+            <button type="button" aria-pressed={locale === "zh-CN"} onClick={() => setLocale("zh-CN")}>
+              中文
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function App() {
+  const [auth, setAuth] = useState<{ authEnabled: boolean; authenticated: boolean }>();
+  const [authError, setAuthError] = useState("");
+  useEffect(() => {
+    api<{ authEnabled: boolean; authenticated: boolean }>("auth/status")
+      .then(setAuth)
+      .catch((err) => setAuthError(err instanceof Error ? err.message : "Failed to load auth status"));
+  }, []);
+  if (authError) return <div className="unlock-shell"><Alert>{authError}</Alert></div>;
+  if (!auth) return null;
+  if (auth.authEnabled && !auth.authenticated) {
+    return <UnlockScreen onUnlocked={() => setAuth({ authEnabled: true, authenticated: true })} />;
+  }
+  return (
+    <LedgerApp
+      onLock={
+        auth.authEnabled
+          ? async () => {
+              await api("auth/logout", { method: "POST" });
+              setAuth({ authEnabled: true, authenticated: false });
+            }
+          : undefined
+      }
+    />
+  );
+}
+
+function LedgerApp({ onLock }: { onLock?: () => void }) {
   const { t, locale, setLocale, displayCurrency, setDisplayCurrency, fxQuote, fxError, noticeText } = useI18n();
   const activeCurrency = DISPLAY_CURRENCIES.find((c) => c.code === displayCurrency) ?? DISPLAY_CURRENCIES[0];
   const [route, setRoute] = useState(location.pathname + location.search),
@@ -280,6 +367,7 @@ function App() {
               archived={archived}
               setArchived={setArchived}
               done={done}
+              onLock={onLock}
             />
           ) : accountId !== null && !selected ? (
             <Alert>Account not found</Alert>

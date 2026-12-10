@@ -5,6 +5,10 @@ import { eq } from "drizzle-orm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createApp } from "../src/app";
+import { resolveAuthToken } from "../src/auth";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openDatabase } from "../src/db";
 import { accounts, exchangeRates, fixedAssets, journalEntries, postings } from "../src/db/schema";
 import { seedDefaultAccounts } from "../src/engine/seed";
@@ -457,4 +461,52 @@ test("browser API supports POST shorthand, explicit JSON requests and bodyless D
   } finally {
     proxy.mockRestore();
   }
+});
+
+test("auth defaults to enabled, supports bearer and session cookies, and can be disabled", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "topaz-auth-"));
+  try {
+    const dbPath = join(dir, "ledger.sqlite");
+    const first = resolveAuthToken(dbPath, {});
+    expect(first.source).toBe("generated");
+    expect(first.token?.length).toBeGreaterThan(20);
+    expect(resolveAuthToken(dbPath, {})).toMatchObject({ source: "file", token: first.token });
+    expect(resolveAuthToken(dbPath, { TOPAZ_AUTH_TOKEN: "custom-secret" })).toEqual({ source: "env", token: "custom-secret" });
+    expect(resolveAuthToken(dbPath, { TOPAZ_DISABLE_AUTH: "true" })).toEqual({ source: "disabled" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const protectedApp = createApp(db, { authToken: "topaz-secret" });
+  expect((await protectedApp.request("/healthz")).status).toBe(200);
+  expect(await (await protectedApp.request("/api/auth/status")).json()).toEqual({ authEnabled: true, authenticated: false });
+  expect((await protectedApp.request("/api/accounts")).status).toBe(401);
+  expect((await protectedApp.request("/mcp", { method: "POST" })).status).toBe(401);
+  expect((await protectedApp.request("/api/accounts", { headers: { Authorization: "Bearer wrong" } })).status).toBe(401);
+  expect((await protectedApp.request("/api/accounts", { headers: { Authorization: "Bearer topaz-secret" } })).status).toBe(200);
+
+  const badLogin = await protectedApp.request("/api/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: "wrong" }),
+  });
+  expect(badLogin.status).toBe(401);
+
+  const login = await protectedApp.request("/api/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: "topaz-secret" }),
+  });
+  expect(login.status).toBe(200);
+  const cookie = login.headers.get("set-cookie")?.split(";")[0];
+  expect(cookie).toContain("topaz_session=");
+  expect((await protectedApp.request("/api/accounts", { headers: { cookie: cookie! } })).status).toBe(200);
+  expect(await (await protectedApp.request("/api/auth/status", { headers: { cookie: cookie! } })).json()).toEqual({
+    authEnabled: true,
+    authenticated: true,
+  });
+
+  const logout = await protectedApp.request("/api/auth/logout", { method: "POST", headers: { cookie: cookie! } });
+  expect(logout.status).toBe(200);
+  expect(logout.headers.get("set-cookie")).toContain("Max-Age=0");
 });
