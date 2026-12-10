@@ -1,0 +1,14 @@
+{
+  "id": "/",
+  "name": "Topaz Personal Finance",
+  "short_name": "Topaz",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#252820",
+  "background_color": "#f7f7f2",
+  "icons": [
+    { "src": "/topaz-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/topaz-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

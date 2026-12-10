@@ -1,0 +1,9 @@
+node_modules/
+web/dist/
+.playwright-cli/
+.env*
+*.db
+*.sqlite*
+.DS_Store
+*.log
+coverage/
