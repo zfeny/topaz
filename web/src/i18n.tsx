@@ -445,6 +445,7 @@ const zhCN: Record<string, string> = {
   "Closing balance": "期末净资产",
   "Daily spend": "日常消费",
   "Revaluation": "投资重估",
+  "Realized FX": "汇兑损益",
   "Disposal PnL": "处置损益",
   "Opening adj.": "建账补录",
   "Positive driver": "正向增长",

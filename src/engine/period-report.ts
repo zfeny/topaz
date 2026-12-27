@@ -69,6 +69,7 @@ export type PeriodReport = {
     regularExpense: number;
     extraordinaryExpense: number;
     investmentRevaluation: number;
+    realizedFx: number;
     depreciation: number;
     disposalPnl: number;
     openingAdjustments: number;
@@ -209,9 +210,11 @@ export function getPeriodReport(db: DB, fromDate: string, toDate: string): Perio
 
     // 1. Exact Net Worth Bridge (reconciled to every fen via accounting equation:
     //    Δ(ASSET + LIABILITY) = -Δ(EQUITY + INCOME + EXPENSE))
+    const isFxPnlExpr = sql<number>`case when ${accounts.id} = 'fx-pnl' then 1 else 0 end`;
     const bridgeRows = tx
       .select({
         subtype: accounts.subtype,
+        isFxPnl: isFxPnlExpr,
         excluded: journalEntries.excludeFromBudget,
         amount: sumBase,
       })
@@ -224,13 +227,14 @@ export function getPeriodReport(db: DB, fromDate: string, toDate: string): Perio
           inArray(accounts.rootType, ["EQUITY", "INCOME", "EXPENSE"]),
         ),
       )
-      .groupBy(accounts.subtype, journalEntries.excludeFromBudget)
+      .groupBy(accounts.subtype, isFxPnlExpr, journalEntries.excludeFromBudget)
       .all();
 
     let bridgeIncome = 0;
     let bridgeRegularExpense = 0;
     let bridgeExtraordinaryExpense = 0;
     let bridgeReval = 0;
+    let bridgeRealizedFx = 0;
     let bridgeDepr = 0;
     let bridgeDisposalPnl = 0;
     let bridgeOpeningAdj = 0;
@@ -246,7 +250,8 @@ export function getPeriodReport(db: DB, fromDate: string, toDate: string): Perio
           else bridgeRegularExpense = sum(bridgeRegularExpense, impact);
           break;
         case "UNREALIZED_PNL":
-          bridgeReval = sum(bridgeReval, impact);
+          if (row.isFxPnl) bridgeRealizedFx = sum(bridgeRealizedFx, impact);
+          else bridgeReval = sum(bridgeReval, impact);
           break;
         case "DEPRECIATION_EXP":
           bridgeDepr = sum(bridgeDepr, impact);
@@ -266,6 +271,7 @@ export function getPeriodReport(db: DB, fromDate: string, toDate: string): Perio
       regularExpense: bridgeRegularExpense,
       extraordinaryExpense: bridgeExtraordinaryExpense,
       investmentRevaluation: bridgeReval,
+      realizedFx: bridgeRealizedFx,
       depreciation: bridgeDepr,
       disposalPnl: bridgeDisposalPnl,
       openingAdjustments: bridgeOpeningAdj,

@@ -170,6 +170,7 @@ describe("period financial report", () => {
       report.bridge.regularExpense +
       report.bridge.extraordinaryExpense +
       report.bridge.investmentRevaluation +
+      report.bridge.realizedFx +
       report.bridge.depreciation +
       report.bridge.disposalPnl +
       report.bridge.openingAdjustments;

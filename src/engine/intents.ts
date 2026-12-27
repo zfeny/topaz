@@ -5,6 +5,7 @@ import { accounts, fixedAssets, journalEntries, postings, type Account, type Ass
 import { accumulatedThrough, checkTerms, monthlyCharge, settleAsset, type Terms } from "./depreciation";
 import { exact, NotFound, getAccount, getAsset, integer, ledgerDate, monthEnd, monthNumber, monthText, requireThat, validDate } from "./domain";
 import { balance, cny, guardRevaluation, origBalance, postJournalEntry, type Entry, type Line } from "./ledger";
+import { reconcileForeignFx } from "./fx-reconcile";
 import { cachedRate } from "./fx";
 import { liquidTypes } from "./seed";
 
@@ -65,6 +66,8 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
           spentCurrency: intent.spentCurrency, spentAmountMinor: intent.spentAmountMinor,
         }),
         cashflowType: flow, sourceIntentJson: JSON.stringify(intent), tags: JSON.stringify(intent.tags ?? []), postings: lines });
+      const foreignIds = lines.filter(l => l.origCurrency !== "CNY").map(l => l.accountId);
+      if (foreignIds.length > 0) reconcileForeignFx(tx, foreignIds);
       return { entryId: entry.id, ...(asset && { assetId: asset.id }) };
     };
     const leg = (account: Account, amount: number, rate?: number, toBase = true) => moneyLine(tx, account, date, amount, rate, toBase);
@@ -74,66 +77,6 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
       return { ...source, accountId: dest.id, origAmount: -source.origAmount, baseAmount: -source.baseAmount };
     };
     const account = (id: string, types = funds) => role(tx, id, types);
-    function ensureFxPnlAccount() {
-      tx.insert(accounts).values({
-        id: "fx-pnl",
-        name: "FX Gain/Loss",
-        rootType: "EQUITY",
-        subtype: "UNREALIZED_PNL",
-        currency: "CNY",
-        includeInLiquid: false,
-      }).onConflictDoNothing({ target: accounts.id }).run();
-    }
-    // Relieve weighted-average CNY carrying cost when reducing a foreign-currency asset or liability balance,
-    // booking the realized FX gain/loss so emptied wallets never leave phantom CNY residuals.
-    function relieveFx(acct: Account, line: Line): { line: Line; fxPnl?: Line } {
-      if (acct.currency === "CNY" || line.origAmount === 0) return { line };
-      const curOrig = origBalance(tx, acct.id, date);
-      const curBase = balance(tx, acct.id, date);
-      if (line.origAmount < 0 && curOrig > 0 && curBase > 0) {
-        const outOrig = -line.origAmount;
-        const relievedOrig = Math.min(outOrig, curOrig);
-        const relievedBase =
-          relievedOrig === curOrig
-            ? curBase
-            : exact((BigInt(curBase) * BigInt(relievedOrig) + BigInt(curOrig) / 2n) / BigInt(curOrig));
-        const overdraftOrig = outOrig - relievedOrig;
-        const overdraftBase = overdraftOrig > 0 ? convert(overdraftOrig, acct.currency, line.fxRate, true) : 0;
-        const walletBaseReduction = exact(BigInt(relievedBase) + BigInt(overdraftBase));
-        if (walletBaseReduction <= 0) return { line };
-        const spotBase = -line.baseAmount;
-        const fxDiff = exact(BigInt(spotBase) - BigInt(walletBaseReduction));
-        if (fxDiff === 0) return { line };
-        ensureFxPnlAccount();
-        return {
-          line: { ...line, baseAmount: -walletBaseReduction },
-          fxPnl: cny("fx-pnl", -fxDiff),
-        };
-      }
-      if (line.origAmount > 0 && curOrig < 0 && curBase < 0) {
-        const inOrig = line.origAmount;
-        const debtOrig = -curOrig;
-        const debtBase = -curBase;
-        const relievedOrig = Math.min(inOrig, debtOrig);
-        const relievedBase =
-          relievedOrig === debtOrig
-            ? debtBase
-            : exact((BigInt(debtBase) * BigInt(relievedOrig) + BigInt(debtOrig) / 2n) / BigInt(debtOrig));
-        const excessOrig = inOrig - relievedOrig;
-        const excessBase = excessOrig > 0 ? convert(excessOrig, acct.currency, line.fxRate, true) : 0;
-        const walletBaseAddition = exact(BigInt(relievedBase) + BigInt(excessBase));
-        if (walletBaseAddition <= 0) return { line };
-        const spotBase = line.baseAmount;
-        const fxDiff = exact(BigInt(walletBaseAddition) - BigInt(spotBase));
-        if (fxDiff === 0) return { line };
-        ensureFxPnlAccount();
-        return {
-          line: { ...line, baseAmount: walletBaseAddition },
-          fxPnl: cny("fx-pnl", -fxDiff),
-        };
-      }
-      return { line };
-    }
     function paymentLine(acct: Account, spend: Spend) {
       if (spend.spentCurrency === undefined && spend.spentAmountMinor === undefined) {
         requireThat(spend.amountMinor !== undefined && integer(spend.amountMinor) > 0, "Payment amount is required");
@@ -154,41 +97,26 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
     if ("amountMinor" in intent && intent.amountMinor !== undefined && intent.type !== "OPENING") requireThat(integer(intent.amountMinor) > 0, "Amount must be positive");
     switch (intent.type) {
       case "EXPENSE": {
-        const payAcct = account(intent.paymentAccountId);
-        const rawPayment = paymentLine(payAcct, intent);
+        const payment = paymentLine(account(intent.paymentAccountId), intent);
         const expense = account(intent.expenseAccountId, ["OPERATING_EXPENSE"]);
         requireThat(!foreignSpend || expense.currency === "CNY", "Foreign card spending requires a CNY expense category");
-        const expLeg = opposite(rawPayment, expense);
-        const { line: payment, fxPnl } = relieveFx(payAcct, rawPayment);
-        return post("OPERATING", fxPnl ? [expLeg, payment, fxPnl] : [expLeg, payment]);
+        return post("OPERATING", [opposite(payment, expense), payment]);
       }
       case "INCOME": {
-        const recAcct = account(intent.receiptAccountId);
-        const rawReceipt = leg(recAcct, intent.amountMinor, intent.fxRate);
-        const income = account(intent.incomeAccountId, ["OPERATING_INCOME"]);
-        const incLeg = opposite(rawReceipt, income);
-        const { line: receipt, fxPnl } = relieveFx(recAcct, rawReceipt);
-        return post("OPERATING", fxPnl ? [receipt, incLeg, fxPnl] : [receipt, incLeg]);
+        const receipt = leg(account(intent.receiptAccountId), intent.amountMinor, intent.fxRate);
+        return post("OPERATING", [receipt, opposite(receipt, account(intent.incomeAccountId, ["OPERATING_INCOME"]))]);
       }
       case "TRANSFER": {
         requireThat(intent.fromAccountId !== intent.toAccountId, "Transfer needs distinct accounts");
         const from = account(intent.fromAccountId), to = account(intent.toAccountId);
-        const rawSource = leg(from, -intent.amountMinor, intent.fxRate);
-        const rawDest = opposite(rawSource, to, intent.toFxRate);
-        const relFrom = relieveFx(from, rawSource);
-        const relTo = relieveFx(to, rawDest);
-        const fxSum = (relFrom.fxPnl?.baseAmount ?? 0) + (relTo.fxPnl?.baseAmount ?? 0);
+        const source = leg(from, -intent.amountMinor, intent.fxRate);
         const flow = [from.subtype, to.subtype].includes("INVESTMENT") ? "INVEST_FLOW" : "NON_CASH";
-        const lines: Line[] = [relFrom.line, relTo.line];
-        if (fxSum !== 0) lines.push(cny("fx-pnl", fxSum));
-        return post(flow, lines);
+        return post(flow, [source, opposite(source, to, intent.toFxRate)]);
       }
       case "ASSET_BUY": {
-        const payAcct = account(intent.paymentAccountId, liquidTypes);
-        const rawPayment = paymentLine(payAcct, intent);
-        const asset = createAsset(tx, { ...intent.asset, purchaseDate: date, purchasePriceMinor: -rawPayment.baseAmount }, null);
-        const { line: payment, fxPnl } = relieveFx(payAcct, rawPayment);
-        return post("CAPEX", fxPnl ? [cny(asset.origAccountId, asset.purchasePriceMinor), payment, fxPnl] : [cny(asset.origAccountId, asset.purchasePriceMinor), payment], asset);
+        const payment = paymentLine(account(intent.paymentAccountId, liquidTypes), intent);
+        const asset = createAsset(tx, { ...intent.asset, purchaseDate: date, purchasePriceMinor: -payment.baseAmount }, null);
+        return post("CAPEX", [cny(asset.origAccountId, asset.purchasePriceMinor), payment], asset);
       }
       case "ASSET_DISPOSE": {
         const asset = getAsset(tx, intent.assetId);

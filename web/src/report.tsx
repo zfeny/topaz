@@ -166,6 +166,12 @@ function NetWorthBridge({ report }: { report: PeriodReportData }) {
       bridge.investmentRevaluation,
       bridge.investmentRevaluation >= 0 ? "positive" : "negative",
     );
+    pushDelta(
+      "realizedFx",
+      t("Realized FX"),
+      bridge.realizedFx,
+      bridge.realizedFx >= 0 ? "positive" : "negative",
+    );
     pushDelta("depr", t("Depreciation"), bridge.depreciation, "depr");
     pushDelta(
       "disposal",

@@ -115,6 +115,9 @@ export function formatPeriodReportMarkdown(
   if (bridge.investmentRevaluation !== 0) {
     lines.push(`| ${zh ? "投资市值重估" : "Investment revaluation"} | ${signedMoney(bridge.investmentRevaluation, fmt)} |`);
   }
+  if (bridge.realizedFx !== 0) {
+    lines.push(`| ${zh ? "已实现汇兑损益" : "Realized FX gain/loss"} | ${signedMoney(bridge.realizedFx, fmt)} |`);
+  }
   if (bridge.depreciation !== 0) {
     lines.push(`| ${zh ? "固定资产折旧" : "Asset depreciation"} | ${signedMoney(bridge.depreciation, fmt)} |`);
   }

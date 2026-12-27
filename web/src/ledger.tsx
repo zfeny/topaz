@@ -290,37 +290,75 @@ export function summarizeEntry(
 
   if (entry.intentType === "EXPENSE") {
     const cat = legs.find((l) => l.acct?.subtype === "OPERATING_EXPENSE");
-    const pay = legs.find((l) => l.acct?.subtype !== "OPERATING_EXPENSE" && l.posting.baseAmount < 0);
+    const pay = legs.find(
+      (l) => l.posting.accountId !== "fx-pnl" && l.acct?.subtype !== "OPERATING_EXPENSE" && l.posting.baseAmount < 0,
+    );
     return {
       category: labelOf(cat?.acct, t(names.EXPENSE)),
       account: labelOf(pay?.acct),
       tone: "expense" as const,
+      sign: "" as const,
     };
   }
   if (entry.intentType === "INCOME") {
     const cat = legs.find((l) => l.acct?.subtype === "OPERATING_INCOME");
-    const rec = legs.find((l) => l.acct?.subtype !== "OPERATING_INCOME" && l.posting.baseAmount > 0);
+    const rec = legs.find(
+      (l) => l.posting.accountId !== "fx-pnl" && l.acct?.subtype !== "OPERATING_INCOME" && l.posting.baseAmount > 0,
+    );
     return {
       category: labelOf(cat?.acct, t(names.INCOME)),
       account: labelOf(rec?.acct),
       tone: "income" as const,
+      sign: "+" as const,
     };
   }
   if (entry.intentType === "TRANSFER") {
-    const from = legs.find((l) => l.posting.baseAmount < 0);
-    const to = legs.find((l) => l.posting.baseAmount > 0);
+    const nonFx = legs.filter((l) => l.posting.accountId !== "fx-pnl");
+    const from = nonFx.find((l) => l.posting.baseAmount < 0);
+    const to = nonFx.find((l) => l.posting.baseAmount > 0);
     return {
       category: t(names.TRANSFER),
       account: from && to ? `${labelOf(from.acct)} → ${labelOf(to.acct)}` : labelOf(from?.acct ?? to?.acct),
       tone: "neutral" as const,
+      sign: "" as const,
+    };
+  }
+  if (entry.intentType === "INVEST_REVALUE") {
+    const inv = legs.find((l) => l.posting.accountId !== "unrealized-pnl");
+    const delta = inv?.posting.baseAmount ?? 0;
+    return {
+      category: t(names.INVEST_REVALUE),
+      account: labelOf(inv?.acct),
+      tone: delta > 0 ? ("income" as const) : delta < 0 ? ("expense" as const) : ("neutral" as const),
+      sign: delta > 0 ? ("+" as const) : delta < 0 ? ("-" as const) : ("" as const),
+    };
+  }
+  if (entry.intentType === "ASSET_DISPOSE") {
+    let receiptId: string | undefined;
+    try {
+      receiptId = JSON.parse(entry.sourceIntentJson).receiptAccountId;
+    } catch {
+      // Fall back to first liquid leg if legacy entry lacks sourceIntentJson.
+    }
+    const receipt =
+      (receiptId ? legs.find((l) => l.posting.accountId === receiptId) : undefined) ??
+      legs.find((l) => l.acct && ["CASH", "CHECKING", "SAVING", "CREDIT"].includes(l.acct.subtype));
+    return {
+      category: t(names.ASSET_DISPOSE),
+      account: labelOf(receipt?.acct),
+      tone: "neutral" as const,
+      sign: "" as const,
     };
   }
   if (entry.intentType === "OPENING") {
     const target = legs.find((l) => l.acct?.subtype !== "OPENING_EQUITY");
+    const openEq = legs.find((l) => l.posting.accountId === "opening-equity");
+    const netImpact = openEq ? -openEq.posting.baseAmount : 0;
     return {
       category: t(names.OPENING),
       account: labelOf(target?.acct),
       tone: "neutral" as const,
+      sign: netImpact < 0 ? ("-" as const) : ("" as const),
     };
   }
   if (entry.intentType === "DEPRECIATION") {
@@ -330,13 +368,15 @@ export function summarizeEntry(
       category: t(names.DEPRECIATION),
       account: rawName.replace(/ accumulated depreciation$/, ""),
       tone: "expense" as const,
+      sign: "" as const,
     };
   }
-  const primary = legs.find((l) => l.posting.baseAmount !== 0);
+  const primary = legs.find((l) => l.posting.accountId !== "fx-pnl" && l.posting.baseAmount !== 0);
   return {
     category: t(names[entry.intentType]),
     account: labelOf(primary?.acct),
     tone: "neutral" as const,
+    sign: "" as const,
   };
 }
 
@@ -459,7 +499,7 @@ export function Entries({
                           </span>
                         )}
                         <strong>
-                          {summary.tone === "income" ? "+" : ""}
+                          {summary.sign}
                           {money(cnyTotal)}
                         </strong>
                       </span>

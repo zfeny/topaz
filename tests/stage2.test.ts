@@ -814,10 +814,13 @@ test("v0.2.1: foreign wallet emptied at different FX rate leaves zero CNY balanc
     pr.bridge.regularExpense +
     pr.bridge.extraordinaryExpense +
     pr.bridge.investmentRevaluation +
+    pr.bridge.realizedFx +
     pr.bridge.depreciation +
     pr.bridge.disposalPnl +
     pr.bridge.openingAdjustments;
   expect(sum).toBe(pr.bridge.closingNetWorth);
+  expect(pr.bridge.investmentRevaluation).toBe(0);
+  expect(pr.bridge.realizedFx).toBe(-50000);
   expect(pr.bridge.closingNetWorth).toBe(670000);
 
   // entryTotalMinor does not double-count fx-pnl debit
@@ -993,4 +996,114 @@ test("v0.2.1: OPENING ASSET in current unfinished month skips unfinished-month d
     expect(laptop.lastDeprMonth).toBeNull();
     expect(laptop.bookValueMinor).toBe(120000);
   }
+});
+
+test("v0.2.2: editing/deleting/backdating historical foreign entries reconciles realized FX without phantom CNY balance", async () => {
+  const { formatPeriodReportMarkdown } = await import("../src/shared/report-markdown");
+  const usd = await (await post("/api/accounts", { name: "USD Wallet", subtype: "CHECKING", currency: "USD" })).json();
+
+  // Case 1: Same-day opening + emptying transfer, then edit opening rate 7.20 -> 7.30
+  const openRes = await (await post("/api/intents", {
+    type: "OPENING", kind: "ACCOUNT", entryDate: "2026-05-10", description: "USD open",
+    accountId: usd.id, amountMinor: 100000, fxRate: 7.2,
+  })).json();
+  expect((await post("/api/intents", {
+    type: "TRANSFER", entryDate: "2026-05-10", description: "Exit USD",
+    fromAccountId: usd.id, toAccountId: "cash", amountMinor: 100000, fxRate: 6.7,
+  })).status).toBe(201);
+
+  expect((await post(`/api/entries/${openRes.entryId}`, {
+    type: "OPENING", kind: "ACCOUNT", entryDate: "2026-05-10", description: "USD open",
+    accountId: usd.id, amountMinor: 100000, fxRate: 7.3,
+  }, "PUT")).status).toBe(200);
+
+  let accts = await (await app.request("/api/accounts")).json();
+  expect(accts).toContainEqual(expect.objectContaining({ id: usd.id, origBalanceMinor: 0, baseBalanceMinor: 0 }));
+  expect(accts).toContainEqual(expect.objectContaining({ id: "fx-pnl", baseBalanceMinor: 60000 }));
+  expect((await (await app.request("/api/reports/balance-sheet?asOfDate=2026-05-31")).json()).netWorth).toBe(670000);
+
+  // Case 2: Move opening a week earlier & edit rate to 7.40
+  expect((await post(`/api/entries/${openRes.entryId}`, {
+    type: "OPENING", kind: "ACCOUNT", entryDate: "2026-05-03", description: "USD open",
+    accountId: usd.id, amountMinor: 100000, fxRate: 7.4,
+  }, "PUT")).status).toBe(200);
+  accts = await (await app.request("/api/accounts")).json();
+  expect(accts).toContainEqual(expect.objectContaining({ id: usd.id, origBalanceMinor: 0, baseBalanceMinor: 0 }));
+  expect(accts).toContainEqual(expect.objectContaining({ id: "fx-pnl", baseBalanceMinor: 70000 }));
+
+  // Case 3: Backdated inflow inserted before existing outflow recalculates weighted average cost
+  const backdated = await (await post("/api/intents", {
+    type: "INCOME", entryDate: "2026-05-05", description: "USD bonus",
+    receiptAccountId: usd.id, incomeAccountId: "income", amountMinor: 100000, fxRate: 7.0,
+  })).json();
+  // Weighted avg of $1000@7.4 + $1000@7.0 = 7.20; outflow $1000@6.70 relieves 7200 -> fx-pnl = 50000, remaining $1000 = 720000
+  accts = await (await app.request("/api/accounts")).json();
+  expect(accts).toContainEqual(expect.objectContaining({ id: usd.id, origBalanceMinor: 100000, baseBalanceMinor: 720000 }));
+  expect(accts).toContainEqual(expect.objectContaining({ id: "fx-pnl", baseBalanceMinor: 50000 }));
+
+  // Case 4: Deleting the backdated inflow restores 7.40 relief & zero phantom balance
+  expect((await app.request(`/api/entries/${backdated.entryId}`, { method: "DELETE" })).status).toBe(204);
+  accts = await (await app.request("/api/accounts")).json();
+  expect(accts).toContainEqual(expect.objectContaining({ id: usd.id, origBalanceMinor: 0, baseBalanceMinor: 0 }));
+  expect(accts).toContainEqual(expect.objectContaining({ id: "fx-pnl", baseBalanceMinor: 70000 }));
+
+  // Case 5: Report bridge separates realizedFx from investmentRevaluation
+  const pr = await (await app.request("/api/reports/period?fromDate=2026-05-01&toDate=2026-05-31")).json();
+  expect(pr.bridge.realizedFx).toBe(-70000);
+  expect(pr.bridge.investmentRevaluation).toBe(0);
+  const md = formatPeriodReportMarkdown(pr, { locale: "en" });
+  expect(md).toContain("| Realized FX gain/loss | -¥700.00 |");
+  const mdZh = formatPeriodReportMarkdown(pr, { locale: "zh-CN" });
+  expect(mdZh).toContain("| 已实现汇兑损益 | -¥700.00 |");
+
+  // Case 6: Editing opening rate to equal transfer rate removes fx-pnl posting cleanly
+  expect((await post(`/api/entries/${openRes.entryId}`, {
+    type: "OPENING", kind: "ACCOUNT", entryDate: "2026-05-03", description: "USD open",
+    accountId: usd.id, amountMinor: 100000, fxRate: 6.7,
+  }, "PUT")).status).toBe(200);
+  const entriesAfter: Bootstrap["entries"] = await (await app.request("/api/entries")).json();
+  const transfer = entriesAfter.find((e) => e.intentType === "TRANSFER")!;
+  expect(transfer.postings.find((p) => p.accountId === "fx-pnl")).toBeUndefined();
+  expect(transfer.postings.reduce((s, p) => s + p.baseAmount, 0)).toBe(0);
+});
+
+test("v0.2.2: summarizeEntry hides fx-pnl on transfers and signs INVEST_REVALUE and OPENING debt", async () => {
+  const { summarizeEntry } = await import("../web/src/ledger");
+  const usd = await (await post("/api/accounts", { name: "USD Wallet", subtype: "CHECKING", currency: "USD" })).json();
+  await post("/api/intents", {
+    type: "OPENING", kind: "ACCOUNT", entryDate: "2026-05-01", description: "Open USD",
+    accountId: usd.id, amountMinor: 100000, fxRate: 7.2,
+  });
+  await post("/api/intents", {
+    type: "TRANSFER", entryDate: "2026-05-02", description: "Exit USD",
+    fromAccountId: usd.id, toAccountId: "cash", amountMinor: 100000, fxRate: 6.7,
+  });
+  await post("/api/intents", {
+    type: "OPENING", kind: "ACCOUNT", entryDate: "2026-05-01", description: "Card payable",
+    accountId: "credit", amountMinor: 45012,
+  });
+  await post("/api/intents", {
+    type: "OPENING", kind: "ACCOUNT", entryDate: "2026-05-01", description: "Init Inv",
+    accountId: "investment", amountMinor: 100000,
+  });
+  await post("/api/intents", {
+    type: "INVEST_REVALUE", entryDate: "2026-05-03", description: "Stock loss",
+    accountId: "investment", targetMarketValueMinor: 85066,
+  });
+  await post("/api/intents", {
+    type: "INVEST_REVALUE", entryDate: "2026-05-04", description: "Stock gain",
+    accountId: "investment", targetMarketValueMinor: 100000,
+  });
+
+  const allAccounts: Bootstrap["accounts"] = await (await app.request("/api/accounts")).json();
+  const byId = new Map(allAccounts.map((a) => [a.id, a]));
+  const entries: Bootstrap["entries"] = await (await app.request("/api/entries")).json();
+  const summarize = (desc: string) =>
+    summarizeEntry(entries.find((e) => e.description === desc)!, byId, (a) => a.name, (k) => k);
+
+  expect(summarize("Exit USD")).toEqual({ category: "Transfer", account: "USD Wallet → Cash", tone: "neutral", sign: "" });
+  expect(summarize("Stock loss")).toEqual({ category: "Investment update", account: "Investment", tone: "expense", sign: "-" });
+  expect(summarize("Stock gain")).toEqual({ category: "Investment update", account: "Investment", tone: "income", sign: "+" });
+  expect(summarize("Card payable")).toEqual({ category: "Opening balance", account: "Credit", tone: "neutral", sign: "-" });
+  expect(summarize("Open USD")).toEqual({ category: "Opening balance", account: "USD Wallet", tone: "neutral", sign: "" });
 });

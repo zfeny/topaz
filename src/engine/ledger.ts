@@ -2,6 +2,7 @@ import { and, desc, eq, gt, gte, inArray, lte, or, sql } from "drizzle-orm";
 import type { DB } from "../db";
 import { accounts, fixedAssets, journalEntries, postings, type Asset } from "../db/schema";
 import { getAccount, integer, NotFound, requireThat, validDate } from "./domain";
+import { reconcileForeignFx } from "./fx-reconcile";
 
 export type Line = Omit<typeof postings.$inferInsert, "id" | "entryId">;
 export type Entry = Omit<typeof journalEntries.$inferInsert, "createdAt"> & { postings: Line[] };
@@ -92,27 +93,43 @@ function undoAssetEntry(db: DB, asset: Asset, id: string, reverseDisposal: boole
   }
   return [];
 }
-export function deleteJournalEntry(db: DB, id: string, reverseDisposal = false) {
+export function deleteJournalEntry(
+  db: DB,
+  id: string,
+  reverseDisposal = false,
+  options: { skipFxReconcile?: boolean } = {},
+) {
   return db.transaction(tx => {
     const entry = tx.select().from(journalEntries).where(eq(journalEntries.id, id)).get();
     if (!entry) throw new NotFound(`Entry ${id} does not exist`);
-    const lines = tx.select({ id: postings.accountId, subtype: accounts.subtype }).from(postings)
+    const lines = tx.select({ id: postings.accountId, subtype: accounts.subtype, currency: accounts.currency }).from(postings)
       .innerJoin(accounts, eq(postings.accountId, accounts.id)).where(eq(postings.entryId, id)).all();
     for (const line of lines) {
       if (line.subtype === "INVESTMENT") guardRevaluation(tx, line.id, entry, id);
     }
     const ids = lines.map(l => l.id);
+    const foreignIds = lines.filter(l => l.currency !== "CNY").map(l => l.id);
     const assets = tx.select().from(fixedAssets).where(or(inArray(fixedAssets.origAccountId, ids),
       inArray(fixedAssets.deprAccountId, ids))).all();
     const obsoleteAccounts = assets.flatMap(asset => undoAssetEntry(tx, asset, id, reverseDisposal));
     tx.delete(journalEntries).where(eq(journalEntries.id, id)).run();
     if (obsoleteAccounts.length) tx.delete(accounts).where(inArray(accounts.id, obsoleteAccounts)).run();
+    if (!options.skipFxReconcile && foreignIds.length > 0) reconcileForeignFx(tx, foreignIds);
     return entry;
   }, { behavior: "immediate" });
 }
 export function replaceJournalEntry<T>(db: DB, id: string, compile: (tx: DB, previous: typeof journalEntries.$inferSelect) => T, reverseDisposal = false) {
   return db.transaction(tx => {
-    const previous = deleteJournalEntry(tx, id, reverseDisposal);
-    return compile(tx, previous);
+    const prevForeignIds = tx
+      .select({ id: postings.accountId })
+      .from(postings)
+      .innerJoin(accounts, eq(postings.accountId, accounts.id))
+      .where(and(eq(postings.entryId, id), sql`${accounts.currency} != 'CNY'`))
+      .all()
+      .map(r => r.id);
+    const previous = deleteJournalEntry(tx, id, reverseDisposal, { skipFxReconcile: true });
+    const result = compile(tx, previous);
+    if (prevForeignIds.length > 0) reconcileForeignFx(tx, prevForeignIds);
+    return result;
   }, { behavior: "immediate" });
 }
