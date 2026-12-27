@@ -6,6 +6,8 @@ import type { DB } from "./db";
 import { processDepreciation } from "./engine/depreciation";
 import { guardedIntent, postGuarded } from "./guard";
 import { getAccrualReport, getBalanceSheet, getCashflowReport, getPeriodReport } from "./engine/reports";
+import { getFireSummary } from "./engine/fire";
+import { listGoals } from "./engine/goals";
 import { date, entryFilters, entryLimit, entryOffset, month } from "./inputs";
 import { listAccounts, listAssets, listEntries } from "./queries";
 
@@ -82,6 +84,15 @@ export async function handleMcp(db: DB, request: Request, thresholdMinor: number
       const report = query.report === "accrual" ? getAccrualReport : getCashflowReport;
       return result(report(db, query.fromDate, query.toDate));
     },
+  );
+  server.registerTool(
+    "topaz_get_goals_overview",
+    {
+      description:
+        "Read retirement/FIRE milestones (FI capital, passive coverage, projected date) and active sinking-fund goals as of the specified date.",
+      inputSchema: { asOfDate: date },
+    },
+    ({ asOfDate }) => result({ fire: getFireSummary(db, asOfDate), goals: listGoals(db, asOfDate) }),
   );
   server.registerTool(
     "topaz_run_depreciation",

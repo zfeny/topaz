@@ -8,9 +8,11 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { signSession, timingSafeMatch, verifySession } from "./auth";
 import type { DB } from "./db";
-import { accounts, cardTemplates, cashflowTypes, intentTypes, journalEntries, methods, postings, rootTypes, subtypes } from "./db/schema";
+import { accounts, cardTemplates, cashflowTypes, goalKinds, goalStatuses, intentTypes, journalEntries, methods, postings, rootTypes, subtypes } from "./db/schema";
 import { processDepreciation } from "./engine/depreciation";
 import { DomainError, getAccount, NotFound, requireThat } from "./engine/domain";
+import { firePlanPatchSchema, firePlanSchema, getFirePlan, getFireSummary, updateFirePlan } from "./engine/fire";
+import { addGoalEvent, createGoal, deleteGoal, deleteGoalEvent, fulfillGoal, listGoals, updateGoal } from "./engine/goals";
 import { postIntent, setEntryBudgetExclusion, settleEntry, type Intent } from "./engine/intents";
 import { deleteJournalEntry, replaceJournalEntry } from "./engine/ledger";
 import { getAccrualReport, getBalanceSheet, getCashflowReport, getPeriodReport } from "./engine/reports";
@@ -99,6 +101,30 @@ const backupSnapshotSchema = z.object({
     defaultPaymentAccountId: z.string().optional(),
     defaultDepreciationMethod: z.enum(methods).optional(),
   }).optional(),
+  firePlan: firePlanSchema.optional(),
+  goals: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    kind: z.enum(goalKinds),
+    targetMinor: z.int().positive(),
+    targetDate: date.nullable().optional(),
+    status: z.enum(goalStatuses).optional(),
+    sourceAssetId: z.string().nullable().optional(),
+    fulfilledEntryId: z.string().nullable().optional(),
+    fulfilledAssetId: z.string().nullable().optional(),
+    fulfilledDate: date.nullable().optional(),
+    notes: z.string().optional(),
+    createdAt: z.string().optional(),
+  })).optional(),
+  goalEvents: z.array(z.object({
+    id: z.string().min(1),
+    goalId: z.string().min(1),
+    eventDate: date,
+    deltaMinor: z.int().refine(v => v !== 0, "Delta must be non-zero"),
+    note: z.string().optional(),
+    linkedEntryId: z.string().nullable().optional(),
+    createdAt: z.string().optional(),
+  })).optional(),
 });
 async function body(c: Context) {
   requireThat(c.req.header("Content-Type")?.split(";")[0].trim().toLowerCase() === "application/json", "Expected application/json");
@@ -364,6 +390,83 @@ export function createApp(db: DB, options: { authToken?: string } = {}) {
   app.get("/api/reports/period", c => {
     const { fromDate, toDate } = range.parse(c.req.query());
     return c.json(getPeriodReport(db, fromDate, toDate));
+  });
+  const defaultAsOf = () => new Date().toISOString().slice(0, 10);
+  app.get("/api/goals/overview", c => {
+    const { asOfDate } = z.strictObject({ asOfDate: date.optional() }).parse(c.req.query());
+    const asOf = asOfDate ?? defaultAsOf();
+    return c.json({
+      fire: getFireSummary(db, asOf),
+      goals: listGoals(db, asOf),
+    });
+  });
+  app.get("/api/fire/plan", c => c.json(getFirePlan(db)));
+  app.patch("/api/fire/plan", async c => {
+    const patch = firePlanPatchSchema.parse(await body(c));
+    return c.json(updateFirePlan(db, patch));
+  });
+  app.get("/api/goals", c => {
+    const { asOfDate } = z.strictObject({ asOfDate: date.optional() }).parse(c.req.query());
+    return c.json(listGoals(db, asOfDate ?? defaultAsOf()));
+  });
+  app.post("/api/goals", async c => {
+    const input = z.strictObject({
+      name,
+      kind: z.enum(goalKinds),
+      targetMinor: z.int().positive(),
+      targetDate: date.nullable().optional(),
+      sourceAssetId: id.nullable().optional(),
+      notes: z.string().max(500).optional(),
+      initialAllocationMinor: z.int().nonnegative().optional(),
+      initialAllocationDate: date.optional(),
+      initialAllocationNote: z.string().max(200).optional(),
+      asOfDate: date.optional(),
+    }).parse(await body(c));
+    const { asOfDate, ...rest } = input;
+    return c.json(createGoal(db, rest, asOfDate ?? defaultAsOf()), 201);
+  });
+  app.patch("/api/goals/:id", async c => {
+    const input = z.strictObject({
+      name: name.optional(),
+      kind: z.enum(goalKinds).optional(),
+      targetMinor: z.int().positive().optional(),
+      targetDate: date.nullable().optional(),
+      sourceAssetId: id.nullable().optional(),
+      notes: z.string().max(500).optional(),
+      status: z.enum(["ACTIVE", "CANCELLED"]).optional(),
+      asOfDate: date.optional(),
+    }).parse(await body(c));
+    const { asOfDate, ...patch } = input;
+    return c.json(updateGoal(db, c.req.param("id"), patch, asOfDate ?? defaultAsOf()));
+  });
+  app.delete("/api/goals/:id", c => {
+    deleteGoal(db, c.req.param("id"));
+    return c.body(null, 204);
+  });
+  app.post("/api/goals/:id/events", async c => {
+    const input = z.strictObject({
+      eventDate: date,
+      deltaMinor: z.int().refine(v => v !== 0, "Allocation amount must be non-zero"),
+      note: z.string().max(200).optional(),
+      linkedEntryId: id.nullable().optional(),
+      asOfDate: date.optional(),
+    }).parse(await body(c));
+    const { asOfDate, ...ev } = input;
+    return c.json(addGoalEvent(db, c.req.param("id"), ev, asOfDate ?? defaultAsOf()), 201);
+  });
+  app.delete("/api/goals/:id/events/:eventId", c => {
+    const { asOfDate } = z.strictObject({ asOfDate: date.optional() }).parse(c.req.query());
+    return c.json(deleteGoalEvent(db, c.req.param("id"), c.req.param("eventId"), asOfDate ?? defaultAsOf()));
+  });
+  app.post("/api/goals/:id/fulfill", async c => {
+    const input = z.strictObject({
+      fulfilledDate: date,
+      entryId: id.nullable().optional(),
+      assetId: id.nullable().optional(),
+      asOfDate: date.optional(),
+    }).parse(await body(c));
+    const { asOfDate, ...payload } = input;
+    return c.json(fulfillGoal(db, c.req.param("id"), payload, asOfDate ?? defaultAsOf()));
   });
   app.all("/mcp", c => handleMcp(db, c.req.raw, thresholdMinor));
   app.all("/api/*", c => c.json({ error: "API route not found" }, 404));

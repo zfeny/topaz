@@ -9,9 +9,11 @@ import {
   FileSpreadsheet,
   Landmark,
   Pencil,
+  PiggyBank,
+  Target,
   Wallet,
 } from "lucide-react";
-import { api, minorUnits, today, useLoad, type Accrual, type Bootstrap, type Cashflow, type Sheet } from "./data";
+import { api, minorUnits, today, useLoad, type Accrual, type Bootstrap, type Cashflow, type GoalsOverviewBundle, type Sheet } from "./data";
 import { DISPLAY_CURRENCIES, useI18n, type DisplayCurrency, type Notice } from "./i18n";
 import { Entries } from "./ledger";
 import type { NavigateOptions } from "./nav";
@@ -641,7 +643,7 @@ export function Overview({
   go: (url: string, opts?: NavigateOptions) => void;
   done: (msg: Notice) => void;
 }) {
-  const { t } = useI18n();
+  const { t, money } = useI18n();
   const [editingBudget, setEditingBudget] = useState(false);
   const [budgetBusy, setBudgetBusy] = useState(false);
   const [amount, setAmount] = useState((budget / 100).toFixed(2));
@@ -650,6 +652,11 @@ export function Overview({
   const recentState = useLoad(
     "recent/" + version,
     () => api<Bootstrap["entries"]>("entries?limit=5"),
+    { keepPrevious: true },
+  );
+  const goalsState = useLoad(
+    `overview-goals/${asOf}/${version}`,
+    () => api<GoalsOverviewBundle>(`goals/overview?asOfDate=${encodeURIComponent(asOf)}`),
     { keepPrevious: true },
   );
 
@@ -689,6 +696,96 @@ export function Overview({
         budget={budget}
         editBudget={openBudgetModal}
       />
+
+      {goalsState.data && (
+        <section
+          className="panel overview-goals-card"
+          aria-label={t("Goals & retirement")}
+        >
+          <div className="overview-goals-main">
+            <div className="overview-goals-fire">
+              <div className="panel-head-row">
+                <div className="card-caption">
+                  <span className="small-icon">
+                    <Target size={15} />
+                  </span>
+                  {t("Retirement & FI")}
+                </div>
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() => go("/goals", { scroll: "top" })}
+                >
+                  {t("Open goals")}
+                  <ArrowRight size={14} />
+                </button>
+              </div>
+              <div className="overview-goals-figures">
+                <strong>
+                  {goalsState.data.fire.metrics.progressRatio !== null
+                    ? `${(goalsState.data.fire.metrics.progressRatio * 100).toFixed(1)}%`
+                    : "—"}
+                </strong>
+                <span className="sub">
+                  {goalsState.data.fire.metrics.fiTargetMinor > 0
+                    ? `${money(goalsState.data.fire.capital.fiCapitalMinor)} / ${money(goalsState.data.fire.metrics.fiTargetMinor)}`
+                    : t("Set retirement target")}
+                </span>
+              </div>
+              {goalsState.data.fire.metrics.fiTargetMinor > 0 && (
+                <div className="bar light slim">
+                  <span
+                    style={{
+                      width: `${Math.min(100, Math.max(0, (goalsState.data.fire.metrics.progressRatio ?? 0) * 100))}%`,
+                      background: "#2a3325",
+                    }}
+                  />
+                </div>
+              )}
+              <div className="overview-goals-meta">
+                <span>
+                  {t("Passive coverage")}:{" "}
+                  <b>
+                    {goalsState.data.fire.metrics.passiveCoverageRatio !== null
+                      ? `${(goalsState.data.fire.metrics.passiveCoverageRatio * 100).toFixed(1)}%`
+                      : "—"}
+                  </b>
+                </span>
+                {goalsState.data.fire.metrics.projectedFiMonth && (
+                  <span>
+                    {t("Projected FI")}: <b>{goalsState.data.fire.metrics.projectedFiMonth}</b>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="overview-goals-pots">
+              <div className="card-caption">
+                <span className="small-icon sand">
+                  <PiggyBank size={15} />
+                </span>
+                {t("Sinking funds")}
+              </div>
+              <div className="overview-pots-stats">
+                <div>
+                  <span>{t("Active pots")}</span>
+                  <b>{goalsState.data.goals.summary.activeCount}</b>
+                </div>
+                <div>
+                  <span>{t("Reserved")}</span>
+                  <b>{money(goalsState.data.goals.summary.totalReservedMinor)}</b>
+                </div>
+                <div>
+                  <span>{t("Free liquid")}</span>
+                  <b className={goalsState.data.goals.summary.overAllocatedMinor > 0 ? "negative" : "positive"}>
+                    {money(goalsState.data.goals.summary.freeLiquidMinor)}
+                  </b>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       <div className="overview-lower-grid">
         <ExpenseBreakdown accounts={data.accounts} entries={data.entries} />

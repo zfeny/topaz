@@ -12,6 +12,7 @@ import {
   FileSpreadsheet,
   Printer,
   ShieldCheck,
+  Target,
   TrendingUp,
 } from "lucide-react";
 import { formatPeriodReportMarkdown } from "../../src/shared/report-markdown";
@@ -1526,6 +1527,14 @@ export function FinancialReport({
                     ))}
                   </select>
                 </label>
+                <button
+                  type="button"
+                  className="hero-action-btn"
+                  onClick={() => go("/goals", { scroll: "top" })}
+                >
+                  <Target size={14} />
+                  <span>{t("Goals & FIRE")}</span>
+                </button>
                 <button type="button" className="hero-action-btn" onClick={copyMarkdown}>
                   <Copy size={14} />
                   <span>{t("Copy MD")}</span>

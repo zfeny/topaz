@@ -11,6 +11,7 @@ const help = `Usage: topaz [--url URL] [--token TOKEN | --token-file PATH] [--js
   entries [--account ID] [--from DATE] [--to DATE] [--q TEXT] [--limit N] [--offset N]
   entry ID
   assets [--as-of DATE]
+  goals [--as-of DATE]
   report cashflow|accrual|period --from DATE --to DATE [--format json|md] [--lang en|zh-CN]
   report balance-sheet [--as-of DATE]
   fx --currency CCY [--date DATE]
@@ -139,6 +140,9 @@ async function plan({ positionals, values: v }: ReturnType<typeof parse>): Promi
     case "assets":
       check(1, "as-of");
       return { path: "/api/assets", query: { asOfDate: v["as-of"] } };
+    case "goals":
+      check(1, "as-of");
+      return { path: "/api/goals/overview", query: { asOfDate: v["as-of"] ?? today } };
     case "report":
       if (arg === "balance-sheet") {
         check(2, "as-of");

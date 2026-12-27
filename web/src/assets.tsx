@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Box, CalendarCheck, LineChart, Plus } from "lucide-react";
+import { Box, CalendarCheck, LineChart, PiggyBank, Plus } from "lucide-react";
 import { useI18n, type Notice } from "./i18n";
-import { api, currentMonth, isFutureMonth, shiftMonth, today, type Account, type ValuedAsset } from "./data";
+import { api, currentMonth, isFutureMonth, shiftMonth, today, useLoad, type Account, type GoalsOverview, type ValuedAsset } from "./data";
 import { EntryForm } from "./entry";
+import type { NavigateOptions } from "./nav";
 import { Alert, Modal } from "./ui";
 
 type ScheduleRow = {
@@ -193,6 +194,7 @@ export function Assets({
   accounts,
   done,
   onDisposedDate,
+  go,
   add,
 }: {
   month: string;
@@ -201,11 +203,22 @@ export function Assets({
   accounts: Account[];
   done: (message: Notice) => void;
   onDisposedDate?: (entryDate: string) => void;
+  go?: (url: string, opts?: NavigateOptions) => void;
   add: () => void;
 }) {
   const { t, date, money } = useI18n();
   const [sell, setSell] = useState<ValuedAsset>();
   const [detail, setDetail] = useState<ValuedAsset>();
+  const goalsState = useLoad(
+    `asset-goals/${asOf}/${assets.length}`,
+    () => api<GoalsOverview>(`goals?asOfDate=${encodeURIComponent(asOf)}`),
+    { keepPrevious: true },
+  );
+  const replacementByAsset = new Map(
+    (goalsState.data?.goals ?? [])
+      .filter((g) => g.status === "ACTIVE" && g.sourceAssetId)
+      .map((g) => [g.sourceAssetId!, g]),
+  );
   return (
     <>
       <div className="asset-controls">
@@ -272,6 +285,32 @@ export function Assets({
                     <LineChart size={15} />
                     {t("Value schedule")}
                   </button>
+                  {go && asset.status !== "DISPOSED" && (
+                    replacementByAsset.has(asset.id) ? (
+                      <button
+                        type="button"
+                        className="secondary asset-goal-btn"
+                        onClick={() => go("/goals", { scroll: "top" })}
+                      >
+                        <PiggyBank size={14} />
+                        {t(
+                          "Fund {value}%",
+                          Math.round((replacementByAsset.get(asset.id)!.progressRatio ?? 0) * 100),
+                        )}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="secondary asset-goal-btn"
+                        onClick={() =>
+                          go(`/goals?createForAsset=${encodeURIComponent(asset.id)}`, { scroll: "top" })
+                        }
+                      >
+                        <PiggyBank size={14} />
+                        {t("Plan replacement")}
+                      </button>
+                    )
+                  )}
                   {asset.status !== "DISPOSED" && (
                     <button type="button" className="secondary" onClick={() => setSell(asset)}>
                       {t("Dispose / Sell")}

@@ -336,6 +336,7 @@ export function AccountsWorkspace({
           setMonth(entryDate.slice(0, 7));
         }
       }}
+      go={go}
       done={done}
       add={buyAsset}
     />

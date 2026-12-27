@@ -13,6 +13,7 @@ It runs as a single Bun + Hono + SQLite + React process with built-in authentica
 - **Fixed assets & depreciation**: Track devices and gear as capital expenditure (CapEx) instead of distorting monthly budgets, with automatic monthly Straight-Line or accelerated Sum-of-Years' Digits (SYD) depreciation strictly through completed months, disposal PnL, and interactive value curves.
 - **Regular budget vs. one-off expenses**: Separate recurring monthly spending from extraordinary one-off outlays (`excludeFromBudget`) and CapEx while keeping full cashflow and accrual statements exact.
 - **Annual & period financial report (`/report`)**: Net worth bridge waterfall, monthly cashflow & net worth pulse, parent/child expense breakdown, comparative balance sheet with liquidity runway, fixed-asset chronicle, one-click Markdown export, and print/PDF styling.
+- **Retirement milestones (FIRE) & sinking funds (`/goals`)**: Track Lean / Standard / Coast / custom FIRE milestones from real accrual burn (regular spending + depreciation) and investable FI capital (excluding fixed-asset book value & earmarked reserves), plus consumption sinking funds with audit-ready allocation ledgers, fixed-asset replacement wear watermarks, resale proceeds nudges, and one-click `ASSET_BUY` / `EXPENSE` fulfillment.
 - **Categories & accounts**: Manage liquid accounts, non-liquid savings, investments (with native mark-to-market `INVEST_REVALUE`), and parent/child expense & income categories.
 - **CLI & MCP ready**: Scriptable HTTP CLI (`bin/topaz`) and Streamable HTTP MCP endpoint (`/mcp`) with dry-run previews and single-use confirmation tokens for high-value or structural writes.
 
@@ -26,9 +27,9 @@ It runs as a single Bun + Hono + SQLite + React process with built-in authentica
 | --- | --- |
 | ![Ledger](docs/screenshots/03-ledger.png) | ![Fixed Assets Schedule](docs/screenshots/04-fixed-assets-schedule.png) |
 
-| Mobile UI |
-| --- |
-| <img src="docs/screenshots/05-mobile-overview.png" alt="Mobile Overview" width="360" /> |
+| Goals, FIRE Milestones & Sinking Funds | Mobile UI |
+| --- | --- |
+| ![Goals & FIRE](docs/screenshots/06-goals.png) | <img src="docs/screenshots/05-mobile-overview.png" alt="Mobile Overview" width="360" /> |
 
 ## Quick Start
 
@@ -103,7 +104,7 @@ Accept: application/json, text/event-stream
 
 > **Note**: Streamable HTTP MCP requires the `Accept: application/json, text/event-stream` header on every POST request.
 
-Available MCP tools (`tools/list`): `topaz_list_accounts`, `topaz_list_entries`, `topaz_post_intent`, `topaz_list_assets`, `topaz_run_depreciation`, and `topaz_get_reports`.
+Available MCP tools (`tools/list`): `topaz_list_accounts`, `topaz_list_entries`, `topaz_post_intent`, `topaz_list_assets`, `topaz_run_depreciation`, `topaz_get_reports`, and `topaz_get_goals_overview`.
 
 ### Write Guardrails
 
@@ -126,6 +127,7 @@ topaz health --json
 topaz accounts --json
 topaz entries --account cash --q lunch --limit 10 --json
 topaz report cashflow --from 2026-01-01 --to 2026-12-31 --json
+topaz goals --json
 topaz depreciate --dry-run --json
 topaz export --out snapshot.json
 topaz restore --in snapshot.json --confirm

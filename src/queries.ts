@@ -1,9 +1,10 @@
 import { getAccrualReport, getBalanceSheet, getCashflowReport } from "./engine/reports";
 import { and, between, desc, eq, getTableColumns, gte, inArray, lte, or, sql, type SQL } from "drizzle-orm";
 import type { DB } from "./db";
-import { accounts, appSettings, journalEntries, fixedAssets, postings, exchangeRates } from "./db/schema";
+import { accounts, appSettings, journalEntries, fixedAssets, postings, exchangeRates, savingsGoals, savingsGoalEvents } from "./db/schema";
 import { previewAssetValuation } from "./engine/depreciation";
 import { exact, getAccount, integer, monthEnd, requireThat } from "./engine/domain";
+import { getFirePlan, writeFirePlanRaw, type FirePlanConfig } from "./engine/fire";
 
 export type UserSettings = {
   monthlyBudgetMinor: number;
@@ -170,6 +171,9 @@ export function exportLedger(db: DB) {
     postings: tx.select().from(postings).all(), assets: tx.select().from(fixedAssets).all(),
     fxRates: tx.select().from(exchangeRates).all(),
     settings: getUserSettings(tx),
+    firePlan: getFirePlan(tx),
+    goals: tx.select().from(savingsGoals).all(),
+    goalEvents: tx.select().from(savingsGoalEvents).all(),
   }));
 }
 
@@ -181,6 +185,9 @@ export type LedgerSnapshot = {
   assets: (typeof fixedAssets.$inferInsert)[];
   fxRates: (typeof exchangeRates.$inferInsert)[];
   settings?: Partial<UserSettings>;
+  firePlan?: FirePlanConfig;
+  goals?: (typeof savingsGoals.$inferInsert)[];
+  goalEvents?: (typeof savingsGoalEvents.$inferInsert)[];
 };
 
 export function restoreLedger(db: DB, snapshot: LedgerSnapshot) {
@@ -201,6 +208,8 @@ export function restoreLedger(db: DB, snapshot: LedgerSnapshot) {
   }
 
   return db.transaction(tx => {
+    tx.delete(savingsGoalEvents).run();
+    tx.delete(savingsGoals).run();
     tx.delete(postings).run();
     tx.delete(fixedAssets).run();
     tx.delete(journalEntries).run();
@@ -237,6 +246,16 @@ export function restoreLedger(db: DB, snapshot: LedgerSnapshot) {
         tx.insert(exchangeRates).values(r).run();
       }
     }
+    if (snapshot.goals && snapshot.goals.length > 0) {
+      for (const g of snapshot.goals) {
+        tx.insert(savingsGoals).values(g).run();
+      }
+    }
+    if (snapshot.goalEvents && snapshot.goalEvents.length > 0) {
+      for (const ev of snapshot.goalEvents) {
+        tx.insert(savingsGoalEvents).values(ev).run();
+      }
+    }
     writeSetting(tx, "seeded_defaults", "1");
     if (snapshot.settings) {
       if (snapshot.settings.monthlyBudgetMinor !== undefined) {
@@ -249,6 +268,11 @@ export function restoreLedger(db: DB, snapshot: LedgerSnapshot) {
         writeSetting(tx, "default_depreciation_method", snapshot.settings.defaultDepreciationMethod);
       }
     }
+    if (snapshot.firePlan) {
+      writeFirePlanRaw(tx, snapshot.firePlan);
+    } else {
+      tx.delete(appSettings).where(eq(appSettings.key, "fire_plan")).run();
+    }
     return {
       restored: true,
       counts: {
@@ -257,6 +281,8 @@ export function restoreLedger(db: DB, snapshot: LedgerSnapshot) {
         postings: snapshot.postings.length,
         assets: snapshot.assets.length,
         fxRates: snapshot.fxRates.length,
+        goals: snapshot.goals?.length ?? 0,
+        goalEvents: snapshot.goalEvents?.length ?? 0,
       },
     };
   }, { behavior: "immediate" });

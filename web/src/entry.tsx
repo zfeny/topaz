@@ -43,7 +43,20 @@ export type EntryDoneMeta = {
   action: EntryAction;
   entryDate: string;
   primaryId?: string;
+  entryId?: string;
+  assetId?: string;
+  proceedsMinor?: number;
   keepOpen?: boolean;
+};
+
+export type EntryPrefill = {
+  amountMinor?: number;
+  description?: string;
+  assetName?: string;
+  usefulLifeMonths?: number;
+  salvageValueMinor?: number;
+  excludeFromBudget?: boolean;
+  entryDate?: string;
 };
 
 type Props = {
@@ -190,6 +203,7 @@ type FormProps = Props & {
   action: EntryAction;
   asset?: ValuedAsset;
   initialEntry?: Entry;
+  prefill?: EntryPrefill;
   sharedDraft?: SharedDraft;
   onDraftChange?: (next: SharedDraft) => void;
   allowAddAnother?: boolean;
@@ -291,6 +305,7 @@ function EntryFields({
   asset,
   initialAccount,
   initialEntry,
+  prefill,
   settings,
   saved,
   sharedDraft,
@@ -344,10 +359,14 @@ function EntryFields({
   const canChooseSpend = (action === "EXPENSE" || action === "ASSET_BUY") && primary?.currency === "CNY";
   const foreignSpend = canChooseSpend && foreignEnabled && spendCurrency !== "CNY";
 
-  const [localAmount, setLocalAmount] = useState(saved?.amount ?? "");
-  const [localDay, setLocalDay] = useState(saved?.entryDate ?? today());
-  const [localDescription, setLocalDescription] = useState(saved?.description ?? "");
-  const [excludeFromBudget, setExcludeFromBudget] = useState<boolean>(Boolean(saved?.excludeFromBudget));
+  const [localAmount, setLocalAmount] = useState(
+    saved?.amount ?? (prefill?.amountMinor ? decimalAmount(prefill.amountMinor, "CNY") : ""),
+  );
+  const [localDay, setLocalDay] = useState(saved?.entryDate ?? prefill?.entryDate ?? today());
+  const [localDescription, setLocalDescription] = useState(saved?.description ?? prefill?.description ?? "");
+  const [excludeFromBudget, setExcludeFromBudget] = useState<boolean>(
+    Boolean(saved?.excludeFromBudget ?? prefill?.excludeFromBudget),
+  );
   const [expandedParentId, setExpandedParentId] = useState<string | null>(null);
 
   const enteredAmount = sharedDraft ? sharedDraft.amount : localAmount;
@@ -647,22 +666,38 @@ function EntryFields({
               }
             : { ...meta, type: action, kind: "ACCOUNT", accountId: primary!.id, amountMinor: amount, fxRate };
           break;
-        case "ASSET_DISPOSE":
-          await api("assets/" + asset!.id + "/dispose", {
+        case "ASSET_DISPOSE": {
+          const disposed = await api<{ entryId: string }>("assets/" + asset!.id + "/dispose", {
             ...meta,
             receiptAccountId: primary!.id,
             proceedsMinor: amount,
             fxRate,
           });
-          done("Asset sale recorded.", { action, entryDate: day, primaryId: primary?.id });
+          done("Asset sale recorded.", {
+            action,
+            entryDate: day,
+            primaryId: primary?.id,
+            entryId: disposed.entryId,
+            proceedsMinor: amount,
+          });
           return;
+        }
       }
 
       if (initialEntry) {
-        await api("entries/" + initialEntry.id, { method: "PUT", body: intent });
-        done("Entry updated.", { action, entryDate: day, primaryId: primary?.id });
+        const updated = await api<{ entryId?: string; assetId?: string }>("entries/" + initialEntry.id, {
+          method: "PUT",
+          body: intent,
+        });
+        done("Entry updated.", {
+          action,
+          entryDate: day,
+          primaryId: primary?.id,
+          entryId: updated?.entryId ?? initialEntry.id,
+          assetId: updated?.assetId,
+        });
       } else {
-        await api("intents", intent);
+        const created = await api<{ entryId: string; assetId?: string }>("intents", intent);
         if (primary && payment(primary) && ["EXPENSE", "INCOME", "TRANSFER", "ASSET_BUY"].includes(action)) {
           localStorage.setItem("topaz.lastPaymentAccountId", primary.id);
         }
@@ -670,7 +705,14 @@ function EntryFields({
           localStorage.setItem("topaz.lastExpenseCategoryId", other.id);
         }
         setCurrencyWarning("");
-        done("Entry saved.", { action, entryDate: day, primaryId: primary?.id, keepOpen });
+        done("Entry saved.", {
+          action,
+          entryDate: day,
+          primaryId: primary?.id,
+          entryId: created?.entryId,
+          assetId: created?.assetId,
+          keepOpen,
+        });
       }
     } catch (err) {
       setError((err as Error).message);
@@ -920,7 +962,7 @@ function EntryFields({
           {t("Asset name")}
           <input
             name="name"
-            defaultValue={saved?.asset?.name}
+            defaultValue={saved?.asset?.name ?? prefill?.assetName}
             required
             pattern=".*\S.*"
             placeholder={t("e.g. Laptop")}
@@ -1089,7 +1131,7 @@ function EntryFields({
                 type="number"
                 inputMode="numeric"
                 onWheel={(e) => e.currentTarget.blur()}
-                defaultValue={saved?.asset?.usefulLifeMonths}
+                defaultValue={saved?.asset?.usefulLifeMonths ?? prefill?.usefulLifeMonths}
                 min="1"
                 step="1"
                 required
@@ -1105,7 +1147,13 @@ function EntryFields({
                 min="0"
                 step=".01"
                 required
-                defaultValue={saved?.asset ? decimalAmount(saved.asset.salvageValueMinor, "CNY") : "0"}
+                defaultValue={
+                  saved?.asset
+                    ? decimalAmount(saved.asset.salvageValueMinor, "CNY")
+                    : prefill?.salvageValueMinor !== undefined
+                      ? decimalAmount(prefill.salvageValueMinor, "CNY")
+                      : "0"
+                }
               />
             </label>
           </div>

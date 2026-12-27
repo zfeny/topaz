@@ -13,6 +13,7 @@ Topaz 是一款可自托管的个人复式记账与固定资产折旧系统，�
 - **固定资产与按月折旧**：大额设备购置走资本开支（CapEx），不扭曲当月日常预算；支持直线折旧与加速折旧（SYD 年数总和法），严格仅计提至已结束月份，内置残值曲线、分期明细表与处置损益核算。
 - **日常预算与专项偶发分离**：通过 `excludeFromBudget` 将医疗、礼金等偶发大额从月度日常预算中剥离，同时在现金流与权责报表中完整保留全量收支。
 - **年度 / 周期财务报告（`/report`）**：包含净资产变动桥瀑布图、月度收支与净资产脉搏图、父子两级支出结构排行、资产负债表期初期末对比与应急月数（Runway）、固定资产折旧年鉴、一键复制/下载 Markdown 以及 A4 打印/PDF 排版。
+- **退休里程碑（FIRE）与消费储蓄罐（`/goals`）**：基于真实权责开销（日常支出 + 固定资产折旧）与可生息资产（自动剔除固定资产净值与已划拨消费储蓄罐）动态测算 Lean / 标准 / Coast / 自定义 FIRE 里程碑与复利轨迹；支持带划拨流水明细的消费储蓄罐、绑定固定资产显示折旧损耗水位线与残值提示，以及一键拉起 `ASSET_BUY` / `EXPENSE` 记账核销。
 - **账户与分类层级管理**：支持资金账户、非流动储蓄、原币市值重估的投资账户（`INVEST_REVALUE`），以及可增删改的父子两级收支分类。
 - **CLI 与 MCP 护栏**：提供纯 HTTP 命令行工具（`bin/topaz`）和 Streamable HTTP MCP 端点（`/mcp`），支持只读 `dryRun` 预览与绑定意图的一次性确认令牌。
 
@@ -26,9 +27,9 @@ Topaz 是一款可自托管的个人复式记账与固定资产折旧系统，�
 | --- | --- |
 | ![Ledger](docs/screenshots/03-ledger.png) | ![Fixed Assets Schedule](docs/screenshots/04-fixed-assets-schedule.png) |
 
-| 移动端视图 |
-| --- |
-| <img src="docs/screenshots/05-mobile-overview.png" alt="Mobile Overview" width="360" /> |
+| 退休里程碑与消费储蓄罐 | 移动端视图 |
+| --- | --- |
+| ![Goals & FIRE](docs/screenshots/06-goals.png) | <img src="docs/screenshots/05-mobile-overview.png" alt="Mobile Overview" width="360" /> |
 
 ## 快速开始
 
@@ -103,7 +104,7 @@ Accept: application/json, text/event-stream
 
 > **注意**：Streamable HTTP MCP 要求每次 POST 请求都必须携带 `Accept: application/json, text/event-stream` 请求头。
 
-可用工具（`tools/list`）：`topaz_list_accounts`、`topaz_list_entries`、`topaz_post_intent`、`topaz_list_assets`、`topaz_run_depreciation`、`topaz_get_reports`。
+可用工具（`tools/list`）：`topaz_list_accounts`、`topaz_list_entries`、`topaz_post_intent`、`topaz_list_assets`、`topaz_run_depreciation`、`topaz_get_reports`、`topaz_get_goals_overview`。
 
 ### 写入护栏
 
@@ -126,6 +127,7 @@ topaz health --json
 topaz accounts --json
 topaz entries --account cash --q lunch --limit 10 --json
 topaz report cashflow --from 2026-01-01 --to 2026-12-31 --json
+topaz goals --json
 topaz depreciate --dry-run --json
 topaz export --out snapshot.json
 topaz restore --in snapshot.json --confirm

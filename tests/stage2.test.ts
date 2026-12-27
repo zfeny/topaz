@@ -257,13 +257,14 @@ describe("dated FX integration", () => {
   });
 });
 
-test("SDK client discovers six tools, posts an asset, values it and reads the reports", async () => {
+test("SDK client discovers seven tools, posts an asset, values it and reads the reports", async () => {
   const http = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch });
   const client = new Client({ name: "topaz-test", version: "1" });
   try {
     await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", http.url)));
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "topaz_get_goals_overview",
       "topaz_get_reports",
       "topaz_list_accounts",
       "topaz_list_assets",

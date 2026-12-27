@@ -10,6 +10,7 @@ import {
   PanelLeft,
   Plus,
   Settings as SettingsIcon,
+  Target,
   Wallet,
   X,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import {
   useDesktopAccounts,
   type AccountsUiState,
 } from "./accounts";
+import { GoalsWorkspace } from "./goals";
 import { Overview } from "./statistics";
 import { FinancialReport } from "./report";
 import { Settings } from "./settings";
@@ -48,6 +50,7 @@ const pages = [
   { path: "/entry", name: "Quick entry", Icon: Plus, mobile: true },
   { path: "/ledger", name: "Ledger", Icon: BookOpen, mobile: true },
   { path: "/report", name: "Report", Icon: FileSpreadsheet, mobile: true },
+  { path: "/goals", name: "Goals", Icon: Target, mobile: false },
   { path: "/settings", name: "Settings", Icon: SettingsIcon, mobile: false },
 ] as const;
 
@@ -299,7 +302,8 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
     page.path === "/ledger" ||
     (page.path === "/accounts" && (assetsTab || (desktop && !selected)));
 
-  const mobileDetailBack = !desktop && ((page.path === "/accounts" && Boolean(selected)) || page.path === "/settings");
+  const mobileDetailBack =
+    !desktop && ((page.path === "/accounts" && Boolean(selected)) || page.path === "/settings" || page.path === "/goals");
 
   const nav = (mobile: boolean) => (
     <nav aria-label={t(mobile ? "Mobile navigation" : "Main navigation")}>
@@ -404,16 +408,18 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
               <button
                 type="button"
                 className="mobile-back-btn"
-                onClick={() => goBack(page.path === "/settings" ? "/" : "/accounts")}
+                onClick={() => goBack(page.path === "/settings" || page.path === "/goals" ? "/" : "/accounts")}
                 aria-label={t("Back")}
               >
                 <ArrowLeft size={18} />
                 <span>
                   {page.path === "/settings"
                     ? t("Settings")
-                    : selected
-                      ? selected.name
-                      : t("Account ledger")}
+                    : page.path === "/goals"
+                      ? t("Goals")
+                      : selected
+                        ? selected.name
+                        : t("Account ledger")}
                 </span>
               </button>
             ) : (
@@ -452,7 +458,9 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
                 ? t("Account ledger")
                 : page.path === "/report"
                   ? t("Financial report")
-                  : t(page.name)}
+                  : page.path === "/goals"
+                    ? t("Goals & retirement")
+                    : t(page.name)}
             </h1>
             {state.stale && <span className="sub">{t("Updating…")}</span>}
           </div>
@@ -533,6 +541,17 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
                           : "/ledger";
                 go(dest, { replace: true, scroll: "top" });
               }}
+            />
+          ) : page.path === "/goals" ? (
+            <GoalsWorkspace
+              accounts={data.accounts}
+              assets={data.assets}
+              settings={data.settings}
+              asOf={asOf}
+              version={version}
+              createForAssetId={params.get("createForAsset")}
+              go={go}
+              done={done}
             />
           ) : page.path === "/report" ? (
             <FinancialReport

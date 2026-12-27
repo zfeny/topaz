@@ -8,6 +8,8 @@ export const rootTypes = ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE"] a
 export const subtypes = ["CASH", "CHECKING", "SAVING", "RECEIVABLE", "INVESTMENT", "FIXED_ORIG", "FIXED_DEPR", "CREDIT", "OPENING_EQUITY", "UNREALIZED_PNL", "DEPRECIATION_EXP", "DISPOSAL_PNL", "OPERATING_INCOME", "OPERATING_EXPENSE"] as const;
 export const intentTypes = ["EXPENSE", "INCOME", "TRANSFER", "ASSET_BUY", "ASSET_DISPOSE", "DEPRECIATION", "INVEST_REVALUE", "OPENING"] as const;
 export const cashflowTypes = ["OPERATING", "CAPEX", "ASSET_DISPOSE_CASH", "INVEST_FLOW", "NON_CASH"] as const;
+export const goalKinds = ["ASSET_PURCHASE", "EXPENSE"] as const;
+export const goalStatuses = ["ACTIVE", "FULFILLED", "CANCELLED"] as const;
 const statuses = ["ACTIVE", "IDLE", "DISPOSED"] as const;
 const id = () => text("id").primaryKey().$defaultFn(() => crypto.randomUUID());
 const createdAt = () => text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`);
@@ -75,5 +77,39 @@ export const appSettings = sqliteTable("app_settings", {
   value: text().notNull(),
 });
 
+export const savingsGoals = sqliteTable("savings_goals", {
+  id: id(),
+  name: text().notNull(),
+  kind: text({ enum: goalKinds }).notNull(),
+  targetMinor: minor("target_minor"),
+  targetDate: text("target_date"),
+  status: text({ enum: goalStatuses }).notNull().default("ACTIVE"),
+  sourceAssetId: text("source_asset_id").references(() => fixedAssets.id, { onDelete: "set null" }),
+  fulfilledEntryId: text("fulfilled_entry_id").references(() => journalEntries.id, { onDelete: "set null" }),
+  fulfilledAssetId: text("fulfilled_asset_id").references(() => fixedAssets.id, { onDelete: "set null" }),
+  fulfilledDate: text("fulfilled_date"),
+  notes: text().notNull().default(""),
+  createdAt: createdAt(),
+}, t => [
+  allowed(t.kind, goalKinds),
+  allowed(t.status, goalStatuses),
+  check("integer_target_minor", sql`typeof(${t.targetMinor}) = 'integer' and ${t.targetMinor} > 0 and ${t.targetMinor} <= 9007199254740991`),
+]);
+
+export const savingsGoalEvents = sqliteTable("savings_goal_events", {
+  id: id(),
+  goalId: text("goal_id").notNull().references(() => savingsGoals.id, { onDelete: "cascade" }),
+  eventDate: text("event_date").notNull(),
+  deltaMinor: minor("delta_minor"),
+  note: text().notNull().default(""),
+  linkedEntryId: text("linked_entry_id").references(() => journalEntries.id, { onDelete: "set null" }),
+  createdAt: createdAt(),
+}, t => [
+  index("goal_events_goal_date").on(t.goalId, t.eventDate),
+  check("integer_delta_minor", sql`typeof(${t.deltaMinor}) = 'integer' and ${t.deltaMinor} != 0 and abs(${t.deltaMinor}) <= 9007199254740991`),
+]);
+
 export type Account = typeof accounts.$inferSelect;
 export type Asset = typeof fixedAssets.$inferSelect;
+export type SavingsGoal = typeof savingsGoals.$inferSelect;
+export type SavingsGoalEvent = typeof savingsGoalEvents.$inferSelect;
