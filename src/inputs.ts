@@ -26,7 +26,7 @@ export const intentSchema = z.union([
   z.strictObject({ ...meta, type: z.literal("OPENING"), kind: z.literal("ASSET"), openingMonth: month,
     asset: z.strictObject({ ...terms, purchaseDate: date, purchasePriceMinor: z.int().positive() }) }),
 ]);
-export const entryFilters = { accountId: id.optional(), fromDate: date.optional(), toDate: date.optional() };
+export const entryFilters = { accountId: id.optional(), fromDate: date.optional(), toDate: date.optional(), q: z.string().max(200).optional() };
 export const entryLimit = z.int().min(1).max(200);
 export const entryOffset = z.int().nonnegative();
 export const range = z.strictObject({ fromDate: date, toDate: date });

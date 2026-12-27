@@ -257,9 +257,18 @@ export function AccountsWorkspace({
             close={() => setEditing(undefined)}
             done={(deleted) => {
               const wasSelected = editing.id === selected.id;
+              const isCat = editing.subtype === "OPERATING_EXPENSE" || editing.subtype === "OPERATING_INCOME";
               setEditing(undefined);
               if (deleted && wasSelected) goBack("/accounts");
-              done(deleted ? "Account deleted." : "Account updated.");
+              done(
+                deleted
+                  ? isCat
+                    ? "Category deleted."
+                    : "Account deleted."
+                  : isCat
+                    ? "Category updated."
+                    : "Account updated.",
+              );
             }}
           />
         )}
@@ -322,6 +331,11 @@ export function AccountsWorkspace({
           : data.assets
       }
       accounts={accounts}
+      onDisposedDate={(entryDate) => {
+        if (entryDate > asOf && /^\d{4}-\d{2}/.test(entryDate)) {
+          setMonth(entryDate.slice(0, 7));
+        }
+      }}
       done={done}
       add={buyAsset}
     />
@@ -784,10 +798,10 @@ export function AccountsWorkspace({
                 : undefined) ?? "CASH"
           }
           close={() => setAdding(false)}
-          done={(createdIds) => {
+          done={(createdIds, isCategory) => {
             if (createdIds?.length) uiState.addRecentAccountIds(createdIds);
             setAdding(false);
-            done("Account created.");
+            done(isCategory ? "Category created." : "Account created.");
           }}
         />
       )}
@@ -798,12 +812,21 @@ export function AccountsWorkspace({
           close={() => setEditing(undefined)}
           done={(deleted) => {
             const wasSelected = selected?.id === editing.id;
+            const isCat = editing.subtype === "OPERATING_EXPENSE" || editing.subtype === "OPERATING_INCOME";
             const group = roles[editing.subtype];
             setEditing(undefined);
             if (deleted && wasSelected) {
               goBack(categoryUrl(group));
             }
-            done(deleted ? "Account deleted." : "Account updated.");
+            done(
+              deleted
+                ? isCat
+                  ? "Category deleted."
+                  : "Account deleted."
+                : isCat
+                  ? "Category updated."
+                  : "Account updated.",
+            );
           }}
         />
       )}
@@ -1312,7 +1335,7 @@ function EditAccountModal({
     isArchived !== account.isArchived;
 
   return (
-    <Modal title={t("Account settings")} close={close} preventBackdropClose={busy || dirty}>
+    <Modal title={t(isCategory ? "Category settings" : "Account settings")} close={close} preventBackdropClose={busy || dirty}>
       <Form
         className="entry-form"
         onSubmit={async (e) => {
@@ -1432,7 +1455,15 @@ function EditAccountModal({
                 }
               }}
             >
-              {t(confirmDelete ? "Confirm delete account" : "Delete account")}
+              {t(
+                confirmDelete
+                  ? isCategory
+                    ? "Confirm delete category"
+                    : "Confirm delete account"
+                  : isCategory
+                    ? "Delete category"
+                    : "Delete account",
+              )}
             </button>
           ) : (
             <span />

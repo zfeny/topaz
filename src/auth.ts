@@ -34,19 +34,20 @@ export function resolveAuthToken(dbPath: string, env: NodeJS.ProcessEnv = proces
   return { token: generated, source: "generated", tokenFile };
 }
 
-export function signSession(secret: string, now = Date.now()): string {
+export function signSession(secret: string, epoch = "1", now = Date.now()): string {
   const exp = String(now + SESSION_TTL_MS);
-  const sig = createHmac("sha256", secret).update(exp).digest("base64url");
-  return `${exp}.${sig}`;
+  const payload = `${epoch}.${exp}`;
+  const sig = createHmac("sha256", secret).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
 }
 
-export function verifySession(cookieValue: string | undefined, secret: string, now = Date.now()): boolean {
+export function verifySession(cookieValue: string | undefined, secret: string, expectedEpoch = "1", now = Date.now()): boolean {
   if (!cookieValue) return false;
-  const dot = cookieValue.indexOf(".");
-  if (dot <= 0) return false;
-  const exp = cookieValue.slice(0, dot);
-  const sig = cookieValue.slice(dot + 1);
+  const parts = cookieValue.split(".");
+  if (parts.length !== 3) return false;
+  const [epoch, exp, sig] = parts;
+  if (!epoch || epoch !== expectedEpoch) return false;
   if (!/^\d+$/.test(exp) || Number(exp) <= now) return false;
-  const expectedSig = createHmac("sha256", secret).update(exp).digest("base64url");
+  const expectedSig = createHmac("sha256", secret).update(`${epoch}.${exp}`).digest("base64url");
   return timingSafeMatch(sig, expectedSig);
 }

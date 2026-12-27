@@ -8,7 +8,7 @@ import { formatPeriodReportMarkdown } from "./shared/report-markdown";
 const help = `Usage: topaz [--url URL] [--token TOKEN | --token-file PATH] [--json] COMMAND
   health
   accounts
-  entries [--account ID] [--from DATE] [--to DATE] [--limit N] [--offset N]
+  entries [--account ID] [--from DATE] [--to DATE] [--q TEXT] [--limit N] [--offset N]
   entry ID
   assets [--as-of DATE]
   report cashflow|accrual|period --from DATE --to DATE [--format json|md] [--lang en|zh-CN]
@@ -18,6 +18,7 @@ const help = `Usage: topaz [--url URL] [--token TOKEN | --token-file PATH] [--js
   settle ENTRY_ID --actual-base-minor N
   depreciate [--month YYYY-MM] [--dry-run]
   export [--out FILE]
+  restore --in FILE --confirm
 
 Dates use YYYY-MM-DD (omitted client defaults use UTC; server boundaries follow TOPAZ_TZ_OFFSET_HOURS).
 depreciate defaults to the latest completed month unless --month is given.
@@ -46,9 +47,9 @@ const string = { type: "string" } as const;
 const flag = { type: "boolean" } as const;
 const globals = { help: { ...flag, short: "h" }, json: flag, url: string, token: string, "token-file": string };
 const options = {
-  ...globals, account: string, from: string, to: string, limit: string, offset: string, "as-of": string,
+  ...globals, account: string, from: string, to: string, q: string, limit: string, offset: string, "as-of": string,
   currency: string, date: string, data: string, stdin: flag, "dry-run": flag, confirm: flag,
-  "actual-base-minor": string, "confirm-token": string, month: string, out: string, format: string, lang: string,
+  "actual-base-minor": string, "confirm-token": string, month: string, out: string, in: string, format: string, lang: string,
 };
 
 function parse(args: string[]) {
@@ -120,10 +121,10 @@ async function plan({ positionals, values: v }: ReturnType<typeof parse>): Promi
       check(1);
       return { path: "/api/accounts" };
     case "entries":
-      check(1, "account", "from", "to", "limit", "offset");
+      check(1, "account", "from", "to", "q", "limit", "offset");
       if (v.limit) integer("limit", 1, 200);
       if (v.offset) integer("offset", 0);
-      return { path: "/api/entries", query: { ...range, accountId: v.account, limit: v.limit, offset: v.offset } };
+      return { path: "/api/entries", query: { ...range, accountId: v.account, q: v.q, limit: v.limit, offset: v.offset } };
     case "entry":
     case "settle": {
       if (!arg?.trim() || arg === "." || arg === "..") throw new UsageError("Expected an entry ID");
@@ -186,6 +187,15 @@ async function plan({ positionals, values: v }: ReturnType<typeof parse>): Promi
     case "export":
       check(1, "out");
       return { path: "/api/export" };
+    case "restore": {
+      check(1, "in", "confirm");
+      if (!v.in) throw new UsageError("Expected --in FILE");
+      if (!v.confirm) throw new UsageError("restore replaces the entire ledger; pass --confirm to proceed");
+      let snapshot: unknown;
+      try { snapshot = JSON.parse(readFileSync(v.in, "utf8")); }
+      catch { throw new ClientError("Cannot read or parse backup JSON file"); }
+      return { path: "/api/import", body: { confirm: true, snapshot } };
+    }
     default: throw new UsageError("Missing or unknown command. See topaz --help.");
   }
 }

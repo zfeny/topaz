@@ -1,8 +1,18 @@
-import { useState } from "react";
-import { Download, RefreshCw } from "lucide-react";
-import { api, entryTotalMinor, fraction, funds, today, useLoad, type Account, type Bootstrap } from "./data";
+import { useEffect, useRef, useState } from "react";
+import { Download, RefreshCw, Upload } from "lucide-react";
+import {
+  api,
+  entryTotalMinor,
+  fraction,
+  funds,
+  today,
+  useLoad,
+  type Account,
+  type Bootstrap,
+  type UserSettings,
+} from "./data";
 import { DISPLAY_CURRENCIES, useI18n, type DisplayCurrency, type Locale, type Notice } from "./i18n";
-import { Alert, Form } from "./ui";
+import { Alert, Form, Modal } from "./ui";
 
 async function serverVersion(): Promise<string> {
   const response = await fetch("/api/health");
@@ -24,7 +34,10 @@ function downloadFile(filename: string, content: string, mime: string) {
 
 export function transactionsCsv(entries: Bootstrap["entries"], accounts: Account[] = []) {
   const esc = (value: string) => {
-    const safe = /^[=+@\-\t\r]/.test(value) ? "'" + value : value;
+    const safe =
+      /^[=+@\t\r]/.test(value) || (/^-/.test(value) && !/^-\d+(\.\d+)?$/.test(value))
+        ? "'" + value
+        : value;
     return `"${safe.replaceAll('"', '""')}"`;
   };
   const accountById = new Map(accounts.map((a) => [a.id, a]));
@@ -36,11 +49,19 @@ export function transactionsCsv(entries: Bootstrap["entries"], accounts: Account
     "Foreign Currency",
     "Foreign Amount",
     "Status",
+    "One-off",
     "Account",
     "Category",
   ];
   const lines = entries.map((entry) => {
-    const cnyTotal = entryTotalMinor(entry);
+    let cnyTotal = entryTotalMinor(entry);
+    if (entry.intentType === "INVEST_REVALUE") {
+      const invLine = entry.postings.find((p) => p.accountId !== "unrealized-pnl");
+      if (invLine) cnyTotal = invLine.baseAmount;
+    } else if (entry.intentType === "OPENING") {
+      const openEq = entry.postings.find((p) => p.accountId === "opening-equity");
+      if (openEq) cnyTotal = -openEq.baseAmount;
+    }
     let foreignCurrency = entry.spentCurrency ?? "";
     let foreignAmt =
       entry.spentCurrency && entry.spentAmountMinor !== null
@@ -73,6 +94,7 @@ export function transactionsCsv(entries: Bootstrap["entries"], accounts: Account
       foreignCurrency,
       foreignAmt,
       entry.settlementStatus,
+      entry.excludeFromBudget ? "Yes" : "",
       fundNames.join(" → "),
       catNames.join(", "),
     ]
@@ -84,30 +106,52 @@ export function transactionsCsv(entries: Bootstrap["entries"], accounts: Account
 
 type Props = {
   accounts: Account[];
+  settings?: UserSettings;
   archived: boolean;
   setArchived: (value: boolean) => void;
   done: (notice: Notice) => void;
   onLock?: () => void;
 };
 
-export function Settings({ accounts, archived, setArchived, done, onLock }: Props) {
+export function Settings({ accounts, settings, archived, setArchived, done, onLock }: Props) {
   const { t, accountName, locale, setLocale, displayCurrency, setDisplayCurrency, fxQuote, fxError } = useI18n();
   const paymentAccounts = accounts.filter((a) => funds(a) && !a.isArchived);
   const [defaultAccountId, setDefaultAccountId] = useState(
     () =>
+      settings?.defaultPaymentAccountId ||
       localStorage.getItem("topaz.defaultPaymentAccountId") ||
       paymentAccounts.find((a) => a.id === "cash")?.id ||
       paymentAccounts[0]?.id ||
       "",
   );
-  const [defaultMethod, setDefaultMethod] = useState(
-    () => localStorage.getItem("topaz.defaultDepreciationMethod") || "STRAIGHT_LINE",
+  const [defaultMethod, setDefaultMethod] = useState<"STRAIGHT_LINE" | "SYD">(
+    () =>
+      settings?.defaultDepreciationMethod ??
+      (localStorage.getItem("topaz.defaultDepreciationMethod") === "SYD" ? "SYD" : "STRAIGHT_LINE"),
   );
+  useEffect(() => {
+    if (!settings) return;
+    setDefaultAccountId(settings.defaultPaymentAccountId);
+    setDefaultMethod(settings.defaultDepreciationMethod);
+  }, [settings?.defaultPaymentAccountId, settings?.defaultDepreciationMethod]);
+
+  const [prefBusy, setPrefBusy] = useState(false);
+  const [prefError, setPrefError] = useState("");
   const [fxBusy, setFxBusy] = useState(false);
   const [fxLoadError, setFxLoadError] = useState("");
   const [fxRates, setFxRates] = useState<{ currency: string; rate: number }[]>([]);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState("");
+  const [restoreCandidate, setRestoreCandidate] = useState<{
+    filename: string;
+    snapshot: Record<string, unknown>;
+    accountsCount: number;
+    entriesCount: number;
+    assetsCount: number;
+  } | null>(null);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreError, setRestoreError] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const version = useLoad("version", serverVersion);
 
   async function refreshFx() {
@@ -148,17 +192,76 @@ export function Settings({ accounts, archived, setArchived, done, onLock }: Prop
     }
   }
 
+  async function onPickBackupFile(file: File | undefined) {
+    if (!file) return;
+    setExportError("");
+    setRestoreError("");
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      if (
+        !parsed ||
+        !Array.isArray(parsed.accounts) ||
+        !Array.isArray(parsed.entries) ||
+        !Array.isArray(parsed.postings)
+      ) {
+        throw new Error("Invalid backup file format.");
+      }
+      setRestoreCandidate({
+        filename: file.name,
+        snapshot: parsed,
+        accountsCount: parsed.accounts.length,
+        entriesCount: parsed.entries.length,
+        assetsCount: Array.isArray(parsed.assets) ? parsed.assets.length : 0,
+      });
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
+  async function confirmRestore() {
+    if (!restoreCandidate) return;
+    setRestoreBusy(true);
+    setRestoreError("");
+    try {
+      await api("import", { confirm: true, snapshot: restoreCandidate.snapshot });
+      setRestoreCandidate(null);
+      done("Backup restored.");
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRestoreBusy(false);
+    }
+  }
+
   return (
     <div className="settings-grid">
       <section className="panel settings-card">
         <h2>{t("Preferences")}</h2>
         <Form
           className="entry-form"
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
-            if (defaultAccountId) localStorage.setItem("topaz.defaultPaymentAccountId", defaultAccountId);
-            localStorage.setItem("topaz.defaultDepreciationMethod", defaultMethod);
-            done("Preferences saved.");
+            setPrefBusy(true);
+            setPrefError("");
+            try {
+              await api("settings", {
+                method: "PATCH",
+                body: {
+                  ...(defaultAccountId ? { defaultPaymentAccountId: defaultAccountId } : {}),
+                  defaultDepreciationMethod: defaultMethod,
+                },
+              });
+              if (defaultAccountId) localStorage.setItem("topaz.defaultPaymentAccountId", defaultAccountId);
+              localStorage.setItem("topaz.defaultDepreciationMethod", defaultMethod);
+              done("Preferences saved.");
+            } catch (err) {
+              setPrefError(err instanceof Error ? err.message : String(err));
+            } finally {
+              setPrefBusy(false);
+            }
           }}
         >
           <label>
@@ -197,7 +300,10 @@ export function Settings({ accounts, archived, setArchived, done, onLock }: Prop
           </label>
           <label>
             {t("Default depreciation method")}
-            <select value={defaultMethod} onChange={(e) => setDefaultMethod(e.target.value)}>
+            <select
+              value={defaultMethod}
+              onChange={(e) => setDefaultMethod(e.target.value as "STRAIGHT_LINE" | "SYD")}
+            >
               <option value="STRAIGHT_LINE">{t("Evenly over time (Straight-line)")}</option>
               <option value="SYD">{t("More in the early months (SYD)")}</option>
             </select>
@@ -213,7 +319,10 @@ export function Settings({ accounts, archived, setArchived, done, onLock }: Prop
             <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} />
             <span>{t("Show archived")}</span>
           </label>
-          <button className="primary full-mobile-btn">{t("Save preferences")}</button>
+          {prefError && <Alert>{prefError}</Alert>}
+          <button className="primary full-mobile-btn" disabled={prefBusy}>
+            {t(prefBusy ? "Saving…" : "Save preferences")}
+          </button>
         </Form>
       </section>
 
@@ -248,7 +357,75 @@ export function Settings({ accounts, archived, setArchived, done, onLock }: Prop
               <Download size={14} />
               {t("Export JSON Backup")}
             </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="sr-only"
+              onChange={(e) => void onPickBackupFile(e.target.files?.[0])}
+            />
+            <button
+              type="button"
+              className="secondary"
+              disabled={exportBusy || restoreBusy}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload size={14} />
+              {t("Restore JSON Backup")}
+            </button>
           </div>
+          {restoreCandidate && (
+            <Modal
+              title={t("Restore JSON Backup")}
+              close={() => !restoreBusy && setRestoreCandidate(null)}
+              preventBackdropClose={restoreBusy}
+            >
+              <div className="entry-form">
+                <p className="sub">
+                  {t(
+                    "Restoring replaces all current accounts, journal entries, and fixed assets with the selected backup.",
+                  )}
+                </p>
+                <dl>
+                  <div>
+                    <dt>{t("Backup file")}</dt>
+                    <dd>{restoreCandidate.filename}</dd>
+                  </div>
+                  <div>
+                    <dt>{t("Accounts")}</dt>
+                    <dd>{restoreCandidate.accountsCount}</dd>
+                  </div>
+                  <div>
+                    <dt>{t("Journal entries")}</dt>
+                    <dd>{restoreCandidate.entriesCount}</dd>
+                  </div>
+                  <div>
+                    <dt>{t("Fixed assets")}</dt>
+                    <dd>{restoreCandidate.assetsCount}</dd>
+                  </div>
+                </dl>
+                {restoreError && <Alert>{restoreError}</Alert>}
+                <div className="form-actions">
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={restoreBusy}
+                    onClick={() => setRestoreCandidate(null)}
+                  >
+                    {t("Cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    className="danger-btn is-confirm"
+                    disabled={restoreBusy}
+                    onClick={confirmRestore}
+                  >
+                    {t(restoreBusy ? "Restoring…" : "Confirm restore")}
+                  </button>
+                </div>
+              </div>
+            </Modal>
+          )}
         </section>
 
         <section className="panel settings-card">

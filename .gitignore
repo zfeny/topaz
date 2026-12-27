@@ -8,3 +8,5 @@ web/dist/
 .DS_Store
 *.log
 coverage/
+snapshot*.json
+topaz-backup-*.json

@@ -47,8 +47,8 @@ const pages = [
   { path: "/accounts", name: "Accounts", Icon: Wallet, mobile: true },
   { path: "/entry", name: "Quick entry", Icon: Plus, mobile: true },
   { path: "/ledger", name: "Ledger", Icon: BookOpen, mobile: true },
-  { path: "/report", name: "Report", Icon: FileSpreadsheet, mobile: false },
-  { path: "/settings", name: "Settings", Icon: SettingsIcon, mobile: true },
+  { path: "/report", name: "Report", Icon: FileSpreadsheet, mobile: true },
+  { path: "/settings", name: "Settings", Icon: SettingsIcon, mobile: false },
 ] as const;
 
 function normalizePath(pathname: string): string {
@@ -258,6 +258,13 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
     { keepPrevious: true },
   );
   const data = state.data;
+  useEffect(() => {
+    if (data?.settings && Number.isFinite(data.settings.monthlyBudgetMinor)) {
+      setBudget(data.settings.monthlyBudgetMinor);
+      localStorage.setItem("topaz.monthlyBudgetMinor", String(data.settings.monthlyBudgetMinor));
+    }
+  }, [data?.settings?.monthlyBudgetMinor]);
+
   const page = pages.find((p) => p.path === path) ?? pages[0];
   const selected = data?.accounts.find((account) => account.id === accountId);
 
@@ -292,7 +299,7 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
     page.path === "/ledger" ||
     (page.path === "/accounts" && (assetsTab || (desktop && !selected)));
 
-  const mobileDetailBack = !desktop && ((page.path === "/accounts" && Boolean(selected)) || page.path === "/report");
+  const mobileDetailBack = !desktop && ((page.path === "/accounts" && Boolean(selected)) || page.path === "/settings");
 
   const nav = (mobile: boolean) => (
     <nav aria-label={t(mobile ? "Mobile navigation" : "Main navigation")}>
@@ -397,13 +404,13 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
               <button
                 type="button"
                 className="mobile-back-btn"
-                onClick={() => goBack(page.path === "/report" ? "/" : "/accounts")}
+                onClick={() => goBack(page.path === "/settings" ? "/" : "/accounts")}
                 aria-label={t("Back")}
               >
                 <ArrowLeft size={18} />
                 <span>
-                  {page.path === "/report"
-                    ? t("Financial report")
+                  {page.path === "/settings"
+                    ? t("Settings")
                     : selected
                       ? selected.name
                       : t("Account ledger")}
@@ -416,9 +423,26 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
               </span>
             )}
           </div>
-          {showMonthPicker && (
-            <MonthPicker month={month} setMonth={setMonth} label={t("Reporting month")} compact={!desktop} />
-          )}
+          <div className="topbar-right">
+            {showMonthPicker && (
+              <MonthPicker month={month} setMonth={setMonth} label={t("Reporting month")} compact={!desktop} />
+            )}
+            {!desktop && page.path !== "/settings" && (
+              <a
+                href="/settings"
+                className="icon-btn mobile-settings-btn"
+                aria-label={t("Settings")}
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                    e.preventDefault();
+                    go("/settings", { scroll: "top" });
+                  }
+                }}
+              >
+                <SettingsIcon size={17} />
+              </a>
+            )}
+          </div>
         </header>
 
         <div className={path === "/accounts" ? "content accounts-content" : "content"}>
@@ -439,6 +463,7 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
           ) : page.path === "/settings" ? (
             <Settings
               accounts={data.accounts}
+              settings={data.settings}
               archived={archived}
               setArchived={setArchived}
               done={done}
@@ -478,6 +503,7 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
           ) : page.path === "/entry" ? (
             <QuickEntry
               accounts={data.accounts}
+              settings={data.settings}
               key={route}
               initialAccount={selected}
               initialTab={
@@ -537,10 +563,14 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
               month={month}
               asOf={asOf}
               budget={budget}
-              saveBudget={(amount) => {
+              saveBudget={async (amount) => {
+                await api("settings", {
+                  method: "PATCH",
+                  body: { monthlyBudgetMinor: amount },
+                });
                 localStorage.setItem("topaz.monthlyBudgetMinor", String(amount));
                 setBudget(amount);
-                setMessage("Budget saved.");
+                done("Budget saved.");
               }}
               go={go}
               done={done}

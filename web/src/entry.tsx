@@ -13,6 +13,7 @@ import {
   useLoad,
   type Account,
   type Entry,
+  type UserSettings,
   type ValuedAsset,
 } from "./data";
 import { useI18n, type Notice } from "./i18n";
@@ -48,6 +49,7 @@ export type EntryDoneMeta = {
 type Props = {
   accounts: Account[];
   initialAccount?: Account;
+  settings?: UserSettings;
   done: (message: Notice, meta?: EntryDoneMeta) => void;
 };
 
@@ -61,6 +63,7 @@ export function QuickEntry({
   initialTab = "EXPENSE",
   accounts,
   initialAccount,
+  settings,
   done,
 }: Props & { initialTab?: EntryTab }) {
   const { t } = useI18n();
@@ -106,6 +109,7 @@ export function QuickEntry({
         action={tab}
         accounts={accounts}
         initialAccount={initialAccount}
+        settings={settings}
         sharedDraft={draft}
         onDraftChange={setDraft}
         allowAddAnother
@@ -287,6 +291,7 @@ function EntryFields({
   asset,
   initialAccount,
   initialEntry,
+  settings,
   saved,
   sharedDraft,
   onDraftChange,
@@ -317,7 +322,7 @@ function EntryFields({
     if (lastAcct && (action === "INVEST_REVALUE" ? lastAcct.subtype === "INVESTMENT" : payment(lastAcct))) {
       return lastAcct.id;
     }
-    return localStorage.getItem("topaz.defaultPaymentAccountId") || "cash";
+    return settings?.defaultPaymentAccountId || localStorage.getItem("topaz.defaultPaymentAccountId") || "cash";
   });
 
   // Sync primaryId only when switching into an action where the previous primary is ineligible (e.g. INVESTMENT).
@@ -696,7 +701,7 @@ function EntryFields({
   }
 
   const allowNegative = action === "OPENING" && !historical;
-  const budgetMinor = Number(localStorage.getItem("topaz.monthlyBudgetMinor") ?? 0);
+  const budgetMinor = settings?.monthlyBudgetMinor ?? Number(localStorage.getItem("topaz.monthlyBudgetMinor") ?? 0);
   const showOneOffNudge = useMemo(() => {
     if (action !== "EXPENSE" || excludeFromBudget || !enteredAmount || !denomination || budgetMinor <= 0) {
       return false;
@@ -824,7 +829,6 @@ function EntryFields({
                           type="radio"
                           name="category-chip"
                           value={root.id}
-                          required
                           checked={otherId === root.id}
                           onChange={() => {
                             setOtherId(root.id);
@@ -884,7 +888,6 @@ function EntryFields({
                           type="radio"
                           name="category-chip"
                           value={child.id}
-                          required
                           checked={otherId === child.id}
                           onChange={() => {
                             setOtherId(child.id);
@@ -900,10 +903,6 @@ function EntryFields({
                     ))}
                   </div>
                 </div>
-              )}
-              {/* Keep native form constraint active when selected child is collapsed inside a parent */}
-              {!expandedRoot && otherId && (
-                <input type="hidden" name="category-chip-selected" value={otherId} />
               )}
             </>
           )}
@@ -1116,6 +1115,7 @@ function EntryFields({
               name="method"
               defaultValue={
                 saved?.asset?.deprMethod ??
+                settings?.defaultDepreciationMethod ??
                 (localStorage.getItem("topaz.defaultDepreciationMethod") || "STRAIGHT_LINE")
               }
             >

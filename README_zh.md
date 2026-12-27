@@ -35,23 +35,40 @@ Topaz 是一款可自托管的个人复式记账与固定资产折旧系统，�
 ### 方式一：Docker Compose（推荐）
 
 ```sh
+git clone https://github.com/zfeny/topaz.git
+cd topaz
 docker compose up -d
 docker compose logs topaz
 ```
 
-浏览器访问 `http://127.0.0.1:10412`。首次启动时，Topaz 会自动创建 `/data/topaz.sqlite`、执行数据库迁移、初始化默认科目，并在日志中一次性打印自动生成的访问令牌（同时持久化写入 `/data/topaz.sqlite.auth-token`，权限 `0600`）。如需固定自定义令牌，取消 `docker-compose.yml` 中 `TOPAZ_AUTH_TOKEN` 的注释即可。
+浏览器访问 `http://127.0.0.1:10412`。首次启动时，Topaz 会自动创建 `/data/topaz.sqlite`（权限 `0600`）、执行数据库迁移、一次性初始化默认科目，并在日志中一次性打印自动生成的访问令牌（同时持久化写入 `/data/topaz.sqlite.auth-token`，权限 `0600`）。如需固定自定义令牌，取消 `docker-compose.yml` 中 `TOPAZ_AUTH_TOKEN` 的注释即可。
 
-### 方式二：使用 Bun 本地运行
+### 方式二：使用 Bun 本地运行（要求 Bun 1.2+）
 
-安装 [Bun](https://bun.sh) 后，在仓库根目录执行：
+在精简版 Debian/Ubuntu 主机上，安装 [Bun](https://bun.sh) 前请确保已安装 `git`、`curl`、`unzip` 与 `ca-certificates`：
 
 ```sh
+# Debian/Ubuntu 基础依赖（如缺失）
+sudo apt-get update && sudo apt-get install -y git curl unzip ca-certificates
+
+# 安装 Bun 并加入 PATH
+curl -fsSL https://bun.sh/install | bash
+export PATH="$HOME/.bun/bin:$PATH"
+
+# 克隆仓库、构建并启动 Topaz
+git clone https://github.com/zfeny/topaz.git
+cd topaz
 bun install --frozen-lockfile
 bun run build
 bun start
 ```
 
-访问 `http://127.0.0.1:10412`。若 `TOPAZ_DB` 指向尚不存在的嵌套目录，程序会自动创建父目录。每次启动（以及之后每 6 小时），Topaz 会自动补齐截至上月末漏提的固定资产折旧。
+访问 `http://127.0.0.1:10412`。首次启动时，Topaz 会自动创建 `topaz.sqlite`（如 `TOPAZ_DB` 包含嵌套目录会自动创建）、一次性初始化默认科目，并在标准输出中一次性打印访问令牌（同时保存于 `<db>.auth-token`，权限 `0600`）。每次启动（以及之后每 6 小时），Topaz 会自动补齐截至上月末漏提的固定资产折旧。
+
+### 生产部署建议（反向代理、常驻与升级）
+
+- **反向代理**：Topaz 仅监听纯 HTTP（`HOST=127.0.0.1`）。若前置 Nginx / Caddy / Cloudflare Tunnel 终止 TLS，请透传 `Host` 与 `X-Forwarded-Proto: https`（用于 `/mcp` 来源校验与 `Secure` Cookie）。
+- **升级**：先停服并备份 SQLite（或导出 JSON 备份），执行 `git pull && bun install --frozen-lockfile && bun run build`（或 `docker compose up -d --build`）后重启，启动时会自动执行增量数据库迁移。
 
 ## 环境变量
 
@@ -66,7 +83,7 @@ bun start
 | `TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR` | `100000` | 受保护写入的金额二次确认阈值（人民币分；`0` 关闭金额阈值，结构性意图仍需确认） |
 | `FX_FEED_URL` | 公开 ExchangeRate-API CNY 汇率源 | 可替换为兼容 JSON 格式的自定义实时汇率接口 |
 
-历史汇率查询使用 Frankfurter 按日定盘价。所有 API 金额均采用最小整数货币单位。**设置**页内置带账户/分类/原币外币列的 CSV 导出，以及完整 5 表 JSON 备份。
+历史汇率查询使用 Frankfurter 按日定盘价。所有 API 金额均采用最小整数货币单位。**设置**页内置服务端持久化偏好（月度预算、默认付款账户、默认折旧方式）、带专项/账户/分类/原币外币列的 CSV 导出，以及完整 JSON 备份与原子恢复。
 
 ## 鉴权与 MCP 接入
 
@@ -86,7 +103,7 @@ Accept: application/json, text/event-stream
 
 > **注意**：Streamable HTTP MCP 要求每次 POST 请求都必须携带 `Accept: application/json, text/event-stream` 请求头。
 
-可用工具（`tools/list`）：`topaz_list_accounts`、`topaz_list_entries`、`topaz_post_intent`、`topaz_value_assets`、`topaz_run_depreciation`、`topaz_read_reports`。
+可用工具（`tools/list`）：`topaz_list_accounts`、`topaz_list_entries`、`topaz_post_intent`、`topaz_list_assets`、`topaz_run_depreciation`、`topaz_get_reports`。
 
 ### 写入护栏
 
@@ -107,19 +124,31 @@ topaz --help
 topaz post --help
 topaz health --json
 topaz accounts --json
-topaz entries --account cash --limit 10 --json
+topaz entries --account cash --q lunch --limit 10 --json
 topaz report cashflow --from 2026-01-01 --to 2026-12-31 --json
 topaz depreciate --dry-run --json
 topaz export --out snapshot.json
+topaz restore --in snapshot.json --confirm
 
 # 通过 stdin 预览记一笔支出
 echo '{"type":"EXPENSE","entryDate":"2026-12-27","description":"Lunch","paymentAccountId":"cash","expenseAccountId":"expense-01","amountMinor":3500}' \
   | topaz post --stdin --dry-run --json
 ```
 
+若使用 Docker Compose 运行，可在容器内直接调用 CLI（自动生成的令牌位于 `/data/topaz.sqlite.auth-token`）：
+
+```sh
+docker compose exec -e TOPAZ_AUTH_TOKEN_FILE=/data/topaz.sqlite.auth-token topaz ./bin/topaz health --json
+```
+
 服务地址按 `--url` → `TOPAZ_URL` → `http://127.0.0.1:${PORT:-10412}` 解析；凭据按 `--token` → `TOPAZ_AUTH_TOKEN` → `--token-file` → `TOPAZ_AUTH_TOKEN_FILE` → `~/.config/topaz/cli.env` 解析。
 
 退出码：`0` 成功（含预览）、`1` 配置/网络/API 失败、`2` 用法错误、`4` 需要二次确认（stdout 输出完整预览与 `confirmToken`）。
+
+## 备份与恢复
+
+- **JSON 备份与恢复**：可通过 **设置 → 导出 JSON 备份** 或 `topaz export --out snapshot.json` 导出完整快照，再通过 **设置 → 从 JSON 备份恢复** 或 `topaz restore --in snapshot.json --confirm` 原子覆盖恢复。
+- **SQLite 冷备**：停服后直接复制 `topaz.sqlite`（如存在 `-wal` / `-shm` 一并复制）。
 
 ## 从 ezBookkeeping 迁移
 

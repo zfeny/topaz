@@ -17,7 +17,20 @@ export async function handleMcp(db: DB, request: Request, thresholdMinor: number
       { status: 405, headers: { Allow: "POST" } },
     );
   const origin = request.headers.get("Origin");
-  if (origin && origin !== new URL(request.url).origin) return new Response("Untrusted origin", { status: 403 });
+  if (origin) {
+    const reqUrl = new URL(request.url);
+    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || request.headers.get("host")?.trim();
+    const expectedOrigin =
+      forwardedProto && forwardedHost
+        ? `${forwardedProto}://${forwardedHost}`
+        : forwardedProto
+          ? `${forwardedProto}://${reqUrl.host}`
+          : reqUrl.origin;
+    if (origin !== reqUrl.origin && origin !== expectedOrigin) {
+      return new Response("Untrusted origin", { status: 403 });
+    }
+  }
   const server = new McpServer({ name: "topaz", version });
   server.registerTool("topaz_list_accounts", { description: "List account IDs, currencies and roles." }, () =>
     result(listAccounts(db)),

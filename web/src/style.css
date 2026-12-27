@@ -184,6 +184,18 @@ main {
   white-space: nowrap;
 }
 
+.topbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.mobile-settings-btn {
+  width: 36px;
+  height: 36px;
+}
+
 .content {
   padding: 14px 14px calc(88px + env(safe-area-inset-bottom));
   max-width: 1460px;
@@ -512,8 +524,8 @@ dd {
 .month-step-btn {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   border-radius: 999px;
   color: #4f5648;
 }
@@ -525,8 +537,8 @@ dd {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 30px;
-  padding: 0 8px;
+  height: 34px;
+  padding: 0 9px;
   border-radius: 999px;
   font-size: 12.5px;
   font-weight: 600;
@@ -2274,6 +2286,10 @@ dialog.modal-dialog::backdrop {
   background: #edf0e6;
   color: #48583e;
 }
+.schedule-badge.pending {
+  background: #fbe6de;
+  color: #9b3d25;
+}
 .schedule-badge.current {
   background: #fbebbf;
   color: #75531b;
@@ -3716,23 +3732,24 @@ dialog.modal-dialog::backdrop {
 
 .report-svg-scroll {
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   margin: 0 -4px;
-  padding: 0 4px;
+  padding: 0 4px 4px;
 }
 .report-svg {
   display: block;
   width: 100%;
-  min-width: 500px;
+  min-width: 540px;
   height: auto;
   overflow: visible;
 }
 .svg-val-label {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
 .svg-axis-label {
-  font-size: 11px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
 

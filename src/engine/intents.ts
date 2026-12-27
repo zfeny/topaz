@@ -3,7 +3,7 @@ import { and, eq, gt, inArray } from "drizzle-orm";
 import type { DB } from "../db";
 import { accounts, fixedAssets, journalEntries, postings, type Account, type Asset } from "../db/schema";
 import { accumulatedThrough, checkTerms, monthlyCharge, settleAsset, type Terms } from "./depreciation";
-import { NotFound, getAccount, getAsset, integer, monthNumber, requireThat, validDate } from "./domain";
+import { exact, NotFound, getAccount, getAsset, integer, ledgerDate, monthEnd, monthNumber, monthText, requireThat, validDate } from "./domain";
 import { balance, cny, guardRevaluation, origBalance, postJournalEntry, type Entry, type Line } from "./ledger";
 import { cachedRate } from "./fx";
 import { liquidTypes } from "./seed";
@@ -74,6 +74,66 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
       return { ...source, accountId: dest.id, origAmount: -source.origAmount, baseAmount: -source.baseAmount };
     };
     const account = (id: string, types = funds) => role(tx, id, types);
+    function ensureFxPnlAccount() {
+      tx.insert(accounts).values({
+        id: "fx-pnl",
+        name: "FX Gain/Loss",
+        rootType: "EQUITY",
+        subtype: "UNREALIZED_PNL",
+        currency: "CNY",
+        includeInLiquid: false,
+      }).onConflictDoNothing({ target: accounts.id }).run();
+    }
+    // Relieve weighted-average CNY carrying cost when reducing a foreign-currency asset or liability balance,
+    // booking the realized FX gain/loss so emptied wallets never leave phantom CNY residuals.
+    function relieveFx(acct: Account, line: Line): { line: Line; fxPnl?: Line } {
+      if (acct.currency === "CNY" || line.origAmount === 0) return { line };
+      const curOrig = origBalance(tx, acct.id, date);
+      const curBase = balance(tx, acct.id, date);
+      if (line.origAmount < 0 && curOrig > 0 && curBase > 0) {
+        const outOrig = -line.origAmount;
+        const relievedOrig = Math.min(outOrig, curOrig);
+        const relievedBase =
+          relievedOrig === curOrig
+            ? curBase
+            : exact((BigInt(curBase) * BigInt(relievedOrig) + BigInt(curOrig) / 2n) / BigInt(curOrig));
+        const overdraftOrig = outOrig - relievedOrig;
+        const overdraftBase = overdraftOrig > 0 ? convert(overdraftOrig, acct.currency, line.fxRate, true) : 0;
+        const walletBaseReduction = exact(BigInt(relievedBase) + BigInt(overdraftBase));
+        if (walletBaseReduction <= 0) return { line };
+        const spotBase = -line.baseAmount;
+        const fxDiff = exact(BigInt(spotBase) - BigInt(walletBaseReduction));
+        if (fxDiff === 0) return { line };
+        ensureFxPnlAccount();
+        return {
+          line: { ...line, baseAmount: -walletBaseReduction },
+          fxPnl: cny("fx-pnl", -fxDiff),
+        };
+      }
+      if (line.origAmount > 0 && curOrig < 0 && curBase < 0) {
+        const inOrig = line.origAmount;
+        const debtOrig = -curOrig;
+        const debtBase = -curBase;
+        const relievedOrig = Math.min(inOrig, debtOrig);
+        const relievedBase =
+          relievedOrig === debtOrig
+            ? debtBase
+            : exact((BigInt(debtBase) * BigInt(relievedOrig) + BigInt(debtOrig) / 2n) / BigInt(debtOrig));
+        const excessOrig = inOrig - relievedOrig;
+        const excessBase = excessOrig > 0 ? convert(excessOrig, acct.currency, line.fxRate, true) : 0;
+        const walletBaseAddition = exact(BigInt(relievedBase) + BigInt(excessBase));
+        if (walletBaseAddition <= 0) return { line };
+        const spotBase = line.baseAmount;
+        const fxDiff = exact(BigInt(walletBaseAddition) - BigInt(spotBase));
+        if (fxDiff === 0) return { line };
+        ensureFxPnlAccount();
+        return {
+          line: { ...line, baseAmount: walletBaseAddition },
+          fxPnl: cny("fx-pnl", -fxDiff),
+        };
+      }
+      return { line };
+    }
     function paymentLine(acct: Account, spend: Spend) {
       if (spend.spentCurrency === undefined && spend.spentAmountMinor === undefined) {
         requireThat(spend.amountMinor !== undefined && integer(spend.amountMinor) > 0, "Payment amount is required");
@@ -94,27 +154,41 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
     if ("amountMinor" in intent && intent.amountMinor !== undefined && intent.type !== "OPENING") requireThat(integer(intent.amountMinor) > 0, "Amount must be positive");
     switch (intent.type) {
       case "EXPENSE": {
-        const payment = paymentLine(account(intent.paymentAccountId), intent);
+        const payAcct = account(intent.paymentAccountId);
+        const rawPayment = paymentLine(payAcct, intent);
         const expense = account(intent.expenseAccountId, ["OPERATING_EXPENSE"]);
         requireThat(!foreignSpend || expense.currency === "CNY", "Foreign card spending requires a CNY expense category");
-        return post("OPERATING", [opposite(payment, expense), payment]);
+        const expLeg = opposite(rawPayment, expense);
+        const { line: payment, fxPnl } = relieveFx(payAcct, rawPayment);
+        return post("OPERATING", fxPnl ? [expLeg, payment, fxPnl] : [expLeg, payment]);
       }
       case "INCOME": {
-        const receipt = leg(account(intent.receiptAccountId), intent.amountMinor, intent.fxRate);
+        const recAcct = account(intent.receiptAccountId);
+        const rawReceipt = leg(recAcct, intent.amountMinor, intent.fxRate);
         const income = account(intent.incomeAccountId, ["OPERATING_INCOME"]);
-        return post("OPERATING", [receipt, opposite(receipt, income)]);
+        const incLeg = opposite(rawReceipt, income);
+        const { line: receipt, fxPnl } = relieveFx(recAcct, rawReceipt);
+        return post("OPERATING", fxPnl ? [receipt, incLeg, fxPnl] : [receipt, incLeg]);
       }
       case "TRANSFER": {
         requireThat(intent.fromAccountId !== intent.toAccountId, "Transfer needs distinct accounts");
         const from = account(intent.fromAccountId), to = account(intent.toAccountId);
-        const source = leg(from, -intent.amountMinor, intent.fxRate);
+        const rawSource = leg(from, -intent.amountMinor, intent.fxRate);
+        const rawDest = opposite(rawSource, to, intent.toFxRate);
+        const relFrom = relieveFx(from, rawSource);
+        const relTo = relieveFx(to, rawDest);
+        const fxSum = (relFrom.fxPnl?.baseAmount ?? 0) + (relTo.fxPnl?.baseAmount ?? 0);
         const flow = [from.subtype, to.subtype].includes("INVESTMENT") ? "INVEST_FLOW" : "NON_CASH";
-        return post(flow, [source, opposite(source, to, intent.toFxRate)]);
+        const lines: Line[] = [relFrom.line, relTo.line];
+        if (fxSum !== 0) lines.push(cny("fx-pnl", fxSum));
+        return post(flow, lines);
       }
       case "ASSET_BUY": {
-        const payment = paymentLine(account(intent.paymentAccountId, liquidTypes), intent);
-        const asset = createAsset(tx, { ...intent.asset, purchaseDate: date, purchasePriceMinor: -payment.baseAmount }, null);
-        return post("CAPEX", [cny(asset.origAccountId, asset.purchasePriceMinor), payment], asset);
+        const payAcct = account(intent.paymentAccountId, liquidTypes);
+        const rawPayment = paymentLine(payAcct, intent);
+        const asset = createAsset(tx, { ...intent.asset, purchaseDate: date, purchasePriceMinor: -rawPayment.baseAmount }, null);
+        const { line: payment, fxPnl } = relieveFx(payAcct, rawPayment);
+        return post("CAPEX", fxPnl ? [cny(asset.origAccountId, asset.purchasePriceMinor), payment, fxPnl] : [cny(asset.origAccountId, asset.purchasePriceMinor), payment], asset);
       }
       case "ASSET_DISPOSE": {
         const asset = getAsset(tx, intent.assetId);
@@ -153,11 +227,20 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
           return post("NON_CASH", [line, cny("opening-equity", -line.baseAmount)]);
         }
         requireThat(intent.openingMonth === date.slice(0, 7) && intent.asset.purchaseDate <= date, "Opening month/date mismatch or future purchase");
-        const asset = createAsset(tx, intent.asset, intent.openingMonth);
-        const k = monthNumber(intent.openingMonth) - monthNumber(asset.purchaseDate.slice(0, 7)) + 1;
+        const purchaseMonth = intent.asset.purchaseDate.slice(0, 7);
+        const unfinishedOpeningMonth = monthEnd(intent.openingMonth) > ledgerDate();
+        const completedCutoff = unfinishedOpeningMonth
+          ? monthText(monthNumber(intent.openingMonth) - 1)
+          : intent.openingMonth;
+        const hasCompletedMonths = completedCutoff >= purchaseMonth;
+        const lastDeprMonth = hasCompletedMonths ? completedCutoff : null;
+        const asset = createAsset(tx, intent.asset, lastDeprMonth);
+        const k = hasCompletedMonths ? monthNumber(completedCutoff) - monthNumber(purchaseMonth) + 1 : 0;
         const depr = accumulatedThrough(asset, k);
-        return post("NON_CASH", [cny(asset.origAccountId, asset.purchasePriceMinor),
-          cny(asset.deprAccountId, -depr), cny("opening-equity", depr - asset.purchasePriceMinor)], asset);
+        const lines: Line[] = [cny(asset.origAccountId, asset.purchasePriceMinor)];
+        if (depr > 0) lines.push(cny(asset.deprAccountId, -depr));
+        lines.push(cny("opening-equity", depr - asset.purchasePriceMinor));
+        return post("NON_CASH", lines, asset);
       }
     }
   }, { behavior: "immediate" });

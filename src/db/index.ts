@@ -1,20 +1,36 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 
 export type DB = BunSQLiteDatabase;
 
+function restrictDbPermissions(path: string) {
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const file = path + suffix;
+    if (existsSync(file)) {
+      try {
+        chmodSync(file, 0o600);
+      } catch {
+        // Ignore on filesystems that do not support POSIX chmod.
+      }
+    }
+  }
+}
+
 export function openDatabase(path: string) {
-  if (path !== ":memory:" && !path.startsWith("file:")) {
+  const isFileDb = path !== ":memory:" && !path.startsWith("file:");
+  if (isFileDb) {
     mkdirSync(dirname(resolve(path)), { recursive: true });
   }
   const sqlite = new Database(path, { create: true, strict: true });
   try {
     sqlite.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL");
+    if (isFileDb) restrictDbPermissions(path);
     const db = drizzle(sqlite);
     migrate(db, { migrationsFolder: resolve(import.meta.dir, "../../drizzle") });
+    if (isFileDb) restrictDbPermissions(path);
     return db;
   } catch (error) {
     sqlite.close();

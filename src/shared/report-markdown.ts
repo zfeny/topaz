@@ -22,6 +22,10 @@ function signedMoney(minor: number, fmt: (m: number) => string): string {
   return fmt(minor);
 }
 
+function mdCell(value: string): string {
+  return value.replaceAll("|", "\\|").replace(/\r?\n/g, " ");
+}
+
 const groupLabels: Record<"en" | "zh-CN", Record<BalanceSheetGroupKey, string>> = {
   en: {
     LIQUID_ASSETS: "Liquid cash & banks",
@@ -155,12 +159,12 @@ export function formatPeriodReportMarkdown(
     for (const cat of expenseCategories) {
       const share = grandTotal > 0 ? cat.totalMinor / grandTotal : null;
       lines.push(
-        `| **${cat.name}** | ${fmt(cat.regularMinor)} | ${fmt(cat.extraordinaryMinor)} | ${fmt(cat.totalMinor)} | ${formatPct(share)} |`,
+        `| **${mdCell(cat.name)}** | ${fmt(cat.regularMinor)} | ${fmt(cat.extraordinaryMinor)} | ${fmt(cat.totalMinor)} | ${formatPct(share)} |`,
       );
       for (const child of cat.children) {
         const cShare = grandTotal > 0 ? child.totalMinor / grandTotal : null;
         lines.push(
-          `| ↳ ${child.name} | ${fmt(child.regularMinor)} | ${fmt(child.extraordinaryMinor)} | ${fmt(child.totalMinor)} | ${formatPct(cShare)} |`,
+          `| ↳ ${mdCell(child.name)} | ${fmt(child.regularMinor)} | ${fmt(child.extraordinaryMinor)} | ${fmt(child.totalMinor)} | ${formatPct(cShare)} |`,
         );
       }
     }
@@ -173,7 +177,7 @@ export function formatPeriodReportMarkdown(
     lines.push(zh ? "| 来源 | 金额 | 笔数 |" : "| Source | Amount | Entries |");
     lines.push("| --- | ---: | ---: |");
     for (const inc of incomeCategories) {
-      lines.push(`| ${inc.name} | ${fmt(inc.amountMinor)} | ${inc.entryCount} |`);
+      lines.push(`| ${mdCell(inc.name)} | ${fmt(inc.amountMinor)} | ${inc.entryCount} |`);
     }
     lines.push("");
   }
@@ -194,7 +198,7 @@ export function formatPeriodReportMarkdown(
             : zh
               ? "日常"
               : "Regular";
-      lines.push(`| ${item.entryDate} | ${item.description} | ${item.categoryName} | ${tag} | ${fmt(item.amountMinor)} |`);
+      lines.push(`| ${item.entryDate} | ${mdCell(item.description)} | ${mdCell(item.categoryName)} | ${tag} | ${fmt(item.amountMinor)} |`);
     }
     lines.push("");
   }
@@ -232,7 +236,7 @@ export function formatPeriodReportMarkdown(
     lines.push("| --- | --- | ---: | ---: | ---: | --- |");
     for (const item of fixedAssets.items) {
       lines.push(
-        `| ${item.name} | ${item.purchaseDate} | ${fmt(item.purchasePriceMinor)} | ${fmt(item.periodDepreciationMinor)} | ${fmt(item.bookValueMinor)} | ${item.status} |`,
+        `| ${mdCell(item.name)} | ${item.purchaseDate} | ${fmt(item.purchasePriceMinor)} | ${fmt(item.periodDepreciationMinor)} | ${fmt(item.bookValueMinor)} | ${item.status} |`,
       );
     }
     lines.push("");

@@ -21,7 +21,14 @@ import { DISPLAY_CURRENCIES, useI18n, type DisplayCurrency, type Notice } from "
 import type { NavigateOptions } from "./nav";
 import { Alert } from "./ui";
 
-type PresetKey = "thisYear" | "lastYear" | "last12m" | "thisQuarter" | "custom";
+type PresetKey = "thisMonth" | "thisQuarter" | "thisYear" | "lastYear" | "last12m" | "custom";
+
+function monthBounds() {
+  const curMonth = today().slice(0, 7);
+  const end = new Date(curMonth + "-01T12:00:00Z");
+  end.setUTCMonth(end.getUTCMonth() + 1, 0);
+  return { fromDate: `${curMonth}-01`, toDate: end.toISOString().slice(0, 10) };
+}
 
 function yearBounds(year: number) {
   return { fromDate: `${year}-01-01`, toDate: `${year}-12-31` };
@@ -50,6 +57,8 @@ function quarterBounds() {
 }
 
 function detectPreset(fromDate: string, toDate: string): PresetKey {
+  const tm = monthBounds();
+  if (fromDate === tm.fromDate && toDate === tm.toDate) return "thisMonth";
   const curYear = Number(today().slice(0, 4));
   const ty = yearBounds(curYear);
   if (fromDate === ty.fromDate && toDate === ty.toDate) return "thisYear";
@@ -1294,6 +1303,9 @@ export function FinancialReport({
   const validParam = (v?: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
   const [fromDate, setFromDate] = useState(() => validParam(initialFrom) ?? defaultRange.fromDate);
   const [toDate, setToDate] = useState(() => validParam(initialTo) ?? defaultRange.toDate);
+  const [draftFrom, setDraftFrom] = useState(fromDate);
+  const [draftTo, setDraftTo] = useState(toDate);
+  const [rangeError, setRangeError] = useState("");
   const [customOpen, setCustomOpen] = useState(
     () => detectPreset(validParam(initialFrom) ?? defaultRange.fromDate, validParam(initialTo) ?? defaultRange.toDate) === "custom",
   );
@@ -1302,7 +1314,14 @@ export function FinancialReport({
   const activeFullYear = fullYearOf(fromDate, toDate);
 
   function applyRange(nextFrom: string, nextTo: string, keepCustom = false) {
-    if (nextFrom > nextTo) return;
+    setDraftFrom(nextFrom);
+    setDraftTo(nextTo);
+    if (nextFrom > nextTo) {
+      setRangeError("Start date must not be after end date.");
+      setCustomOpen(true);
+      return;
+    }
+    setRangeError("");
     setFromDate(nextFrom);
     setToDate(nextTo);
     setCustomOpen(keepCustom);
@@ -1353,10 +1372,11 @@ export function FinancialReport({
   }
 
   const presets: Array<{ key: PresetKey; label: string; range: () => { fromDate: string; toDate: string } }> = [
+    { key: "thisMonth", label: t("This month"), range: monthBounds },
+    { key: "thisQuarter", label: t("This quarter"), range: quarterBounds },
     { key: "thisYear", label: t("This year"), range: () => yearBounds(curYear) },
     { key: "lastYear", label: t("Last year"), range: () => yearBounds(curYear - 1) },
     { key: "last12m", label: t("Last 12M"), range: last12mBounds },
-    { key: "thisQuarter", label: t("This quarter"), range: quarterBounds },
   ];
 
   return (
@@ -1432,24 +1452,23 @@ export function FinancialReport({
                 <span>{t("From")}</span>
                 <input
                   type="date"
-                  value={fromDate}
-                  max={toDate}
-                  onChange={(e) => e.target.value && applyRange(e.target.value, toDate, true)}
+                  value={draftFrom}
+                  onChange={(e) => e.target.value && applyRange(e.target.value, draftTo, true)}
                 />
               </label>
               <label>
                 <span>{t("To")}</span>
                 <input
                   type="date"
-                  value={toDate}
-                  min={fromDate}
-                  onChange={(e) => e.target.value && applyRange(fromDate, e.target.value, true)}
+                  value={draftTo}
+                  onChange={(e) => e.target.value && applyRange(draftFrom, e.target.value, true)}
                 />
               </label>
             </div>
           )}
         </div>
       </div>
+      {rangeError && <Alert>{rangeError}</Alert>}
 
       {state.error ? (
         <Alert>{state.error}</Alert>
@@ -1474,7 +1493,9 @@ export function FinancialReport({
                   {t("FINANCIAL STATEMENT")} · {report.period.fromDate} — {report.period.toDate}
                 </span>
                 <p className="report-meta-line">
-                  {t("{value} months", report.period.monthCount)}
+                  {report.period.monthCount === 1
+                    ? t("1 month")
+                    : t("{value} months", report.period.monthCount)}
                   {report.period.activeMonthCount > 0 &&
                     report.period.activeMonthCount < report.period.monthCount &&
                     ` · ${t("{value} active", report.period.activeMonthCount)}`}

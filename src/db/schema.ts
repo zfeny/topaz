@@ -70,5 +70,10 @@ export const exchangeRates = sqliteTable("exchange_rates", {
   toCurrency: text("to_currency").notNull(), rate: real().notNull(),
 }, t => [primaryKey({ columns: [t.date, t.fromCurrency, t.toCurrency] }), check("positive_rate", sql`${t.rate} > 0`)]);
 
+export const appSettings = sqliteTable("app_settings", {
+  key: text().primaryKey(),
+  value: text().notNull(),
+});
+
 export type Account = typeof accounts.$inferSelect;
 export type Asset = typeof fixedAssets.$inferSelect;

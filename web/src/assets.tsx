@@ -11,7 +11,7 @@ type ScheduleRow = {
   charge: number;
   accumulated: number;
   netValue: number;
-  state: "posted" | "current" | "upcoming";
+  state: "posted" | "pending" | "current" | "upcoming";
 };
 
 function buildSchedule(asset: ValuedAsset, currentMonth: string): ScheduleRow[] {
@@ -34,12 +34,14 @@ function buildSchedule(asset: ValuedAsset, currentMonth: string): ScheduleRow[] 
     const m = (totalMonths % 12) + 1;
     const ym = `${y}-${String(m).padStart(2, "0")}`;
     if (asset.disposedDate && ym > asset.disposedDate.slice(0, 7)) break;
-    const state =
+    const state: ScheduleRow["state"] =
       asset.lastDeprMonth && ym <= asset.lastDeprMonth
         ? "posted"
-        : ym === currentMonth
-          ? "current"
-          : "upcoming";
+        : ym < currentMonth
+          ? "pending"
+          : ym === currentMonth
+            ? "current"
+            : "upcoming";
     rows.push({
       period: k,
       yearMonth: ym,
@@ -163,7 +165,15 @@ function AssetDetailModal({
                   </td>
                   <td>
                     <span className={`schedule-badge ${row.state}`}>
-                      {t(row.state === "posted" ? "Posted" : row.state === "current" ? "Current month" : "Upcoming")}
+                      {t(
+                        row.state === "posted"
+                          ? "Posted"
+                          : row.state === "pending"
+                            ? "Pending"
+                            : row.state === "current"
+                              ? "Current month"
+                              : "Upcoming",
+                      )}
                     </span>
                   </td>
                 </tr>
@@ -182,6 +192,7 @@ export function Assets({
   assets,
   accounts,
   done,
+  onDisposedDate,
   add,
 }: {
   month: string;
@@ -189,6 +200,7 @@ export function Assets({
   assets: ValuedAsset[];
   accounts: Account[];
   done: (message: Notice) => void;
+  onDisposedDate?: (entryDate: string) => void;
   add: () => void;
 }) {
   const { t, date, money } = useI18n();
@@ -290,8 +302,9 @@ export function Assets({
             action="ASSET_DISPOSE"
             asset={sell}
             accounts={accounts}
-            done={(msg) => {
+            done={(msg, meta) => {
               setSell(undefined);
+              if (meta?.entryDate) onDisposedDate?.(meta.entryDate);
               done(msg);
             }}
           />

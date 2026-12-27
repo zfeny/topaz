@@ -522,6 +522,8 @@ export function LedgerView({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<LedgerFilter>("ALL");
   const [historyEntries, setHistoryEntries] = useState<Bootstrap["entries"] | null>(null);
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyHasMore, setHistoryHasMore] = useState(false);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyError, setHistoryError] = useState("");
 
@@ -569,12 +571,18 @@ export function LedgerView({
     });
   }, [sourceEntries, filter, query, accountById, accountName, t]);
 
-  async function searchHistory() {
+  async function searchHistory(loadMore = false) {
+    const q = query.trim();
+    if (!q) return;
     setHistoryBusy(true);
     setHistoryError("");
     try {
-      const all = await api<Bootstrap["entries"]>("entries?limit=200");
-      setHistoryEntries(all);
+      const offset = loadMore && historyEntries ? historyEntries.length : 0;
+      const params = new URLSearchParams({ q, limit: "200", offset: String(offset) });
+      const rows = await api<Bootstrap["entries"]>("entries?" + params.toString());
+      setHistoryQuery(q);
+      setHistoryHasMore(rows.length === 200);
+      setHistoryEntries((prev) => (loadMore && prev ? [...prev, ...rows] : rows));
     } catch (err) {
       setHistoryError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -582,12 +590,19 @@ export function LedgerView({
     }
   }
 
+  function clearHistory() {
+    setHistoryEntries(null);
+    setHistoryQuery("");
+    setHistoryHasMore(false);
+    setHistoryError("");
+  }
+
   return (
     <div className={stale ? "tx-layout is-stale" : "tx-layout"}>
       <aside className="account-directory tx-month-rail" aria-label={t("Months")}>
         <dl className="rail-totals">
           <div>
-            <dt>{t("Monthly budget")}</dt>
+            <dt>{t("Regular spend")}</dt>
             <dd>{money(spend)}</dd>
           </div>
           {budget > 0 && (
@@ -613,7 +628,7 @@ export function LedgerView({
               className="category-link"
               aria-current={m === month && !historyEntries ? "page" : undefined}
               onClick={() => {
-                setHistoryEntries(null);
+                clearHistory();
                 setMonth(m);
               }}
             >
@@ -627,7 +642,7 @@ export function LedgerView({
       <div className="tx-main-column">
         <div className="month-summary tx-mobile-summary">
           <span>
-            {t("Monthly budget")} <strong>{money(spend)}</strong>
+            {t("Regular spend")} <strong>{money(spend)}</strong>
             {cashflow.extraordinarySpend > 0 && (
               <small className="summary-extra">
                 {" "}· {t("One-off")} {money(cashflow.extraordinarySpend)}
@@ -647,7 +662,19 @@ export function LedgerView({
             <input
               type="search"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setQuery(next);
+                if (historyEntries && next.trim() !== historyQuery) {
+                  clearHistory();
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && query.trim()) {
+                  e.preventDefault();
+                  void searchHistory(false);
+                }
+              }}
               placeholder={t("Search this month…")}
               aria-label={t("Search this month…")}
             />
@@ -656,7 +683,10 @@ export function LedgerView({
                 type="button"
                 className="search-clear"
                 aria-label={t("Cancel")}
-                onClick={() => setQuery("")}
+                onClick={() => {
+                  setQuery("");
+                  clearHistory();
+                }}
               >
                 <X size={14} />
               </button>
@@ -708,7 +738,7 @@ export function LedgerView({
         {historyEntries && (
           <div className="history-banner">
             <span>{t("Showing history matches")}</span>
-            <button type="button" className="text-btn" onClick={() => setHistoryEntries(null)}>
+            <button type="button" className="text-btn" onClick={clearHistory}>
               {t("Back to monthly view")}
             </button>
           </div>
@@ -728,16 +758,22 @@ export function LedgerView({
             done={done}
             emptyMode={query.trim() || filter !== "ALL" ? "filter" : "month"}
           />
-          {!historyEntries && query.trim() && (
+          {((!historyEntries && query.trim()) || (historyEntries && historyHasMore)) && (
             <div className="history-search-foot">
               <button
                 type="button"
                 className="secondary"
                 disabled={historyBusy}
-                onClick={searchHistory}
+                onClick={() => searchHistory(Boolean(historyEntries))}
               >
                 <Search size={14} />
-                {t(historyBusy ? "Loading transactions…" : "Search all history")}
+                {t(
+                  historyBusy
+                    ? "Loading transactions…"
+                    : historyEntries
+                      ? "Load more"
+                      : "Search all history",
+                )}
               </button>
             </div>
           )}

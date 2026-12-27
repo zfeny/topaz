@@ -44,7 +44,7 @@ test("migration enables WAL and foreign keys and reopens an existing file", () =
     const reopened = openDatabase(path);
     seed(reopened);
     expect(balance(reopened, "cash", jan)).toBe(42);
-    expect(reopened.select().from(accounts).all()).toHaveLength(16);
+    expect(reopened.select().from(accounts).all()).toHaveLength(17);
     reopened.$client.close();
   } finally { rmSync(dir, { recursive: true }); }
 });

@@ -44,7 +44,7 @@ export function AddAccount({
   accounts?: Account[];
   defaultSubtype?: string;
   close: () => void;
-  done: (createdIds?: string[]) => void;
+  done: (createdIds?: string[], isCategory?: boolean) => void;
 }) {
   const { t, accountName } = useI18n();
   const [busy, setBusy] = useState(false);
@@ -103,7 +103,7 @@ export function AddAccount({
                     : { cardTemplate: "SINGLE", currency: String(fields.get("currency")).toUpperCase() }),
             });
             const ids = Array.isArray(res) ? res.map((a) => a.id) : res?.id ? [res.id] : [];
-            done(ids);
+            done(ids, isCategory);
           } catch (err) {
             setError((err as Error).message);
           } finally {

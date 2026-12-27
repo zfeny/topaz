@@ -19,9 +19,13 @@ export type Label = string;
 export type Notice =
   | "Budget saved."
   | "Preferences saved."
+  | "Backup restored."
   | "Account created."
   | "Account updated."
   | "Account deleted."
+  | "Category created."
+  | "Category updated."
+  | "Category deleted."
   | "Entry saved."
   | "Edit entry"
   | "Save changes"
@@ -84,7 +88,8 @@ const zhCN: Record<string, string> = {
   "View all": "查看全部",
   "Search this month…": "搜索本月流水…",
   "Search all history": "在全部历史流水中搜索",
-  "Showing history matches": "正在显示历史搜索结果（最近 200 笔）",
+  "Showing history matches": "正在显示全历史搜索结果",
+  "Load more": "加载更多",
   "Back to monthly view": "返回月度视图",
   "No matching transactions": "没有匹配的流水",
   "Try adjusting your search or filters.": "换个关键词或筛选条件试试。",
@@ -247,6 +252,7 @@ const zhCN: Record<string, string> = {
   Period: "期数",
   Month: "月份",
   Posted: "已计提",
+  Pending: "待补提",
   "Current month": "本月",
   Upcoming: "待计提",
   "Sell {value}": "卖出 {value}",
@@ -296,6 +302,14 @@ const zhCN: Record<string, string> = {
   "Refreshing…": "刷新中…",
   "Export Transactions CSV": "导出流水 CSV",
   "Export JSON Backup": "导出 JSON 备份",
+  "Restore JSON Backup": "从 JSON 备份恢复",
+  "Confirm restore": "确认覆盖恢复",
+  "Restoring…": "正在恢复…",
+  "Backup file": "备份文件",
+  "Restoring replaces all current accounts, journal entries, and fixed assets with the selected backup.":
+    "恢复操作会用所选备份完整覆盖当前的账户、流水与固定资产数据。",
+  "Backup restored.": "备份已恢复。",
+  "Invalid backup file format.": "备份文件格式无效。",
   "System information": "系统信息",
   "Base currency": "基准币种",
   "Active accounts": "活跃账户数",
@@ -308,6 +322,9 @@ const zhCN: Record<string, string> = {
   "Account created.": "账户已创建。",
   "Account updated.": "账户已更新。",
   "Account deleted.": "账户已删除。",
+  "Category created.": "分类已创建。",
+  "Category updated.": "分类已更新。",
+  "Category deleted.": "分类已删除。",
   "Entry saved.": "记账成功。",
   "Entry updated.": "流水已更新。",
   "Entry deleted.": "流水已删除。",
@@ -394,6 +411,7 @@ const zhCN: Record<string, string> = {
   "FINANCIAL STATEMENT": "财务报告",
   "Annual & period report": "年度 / 周期财报",
   "View report": "查看财报",
+  "This month": "本月",
   "This year": "今年",
   "Last year": "去年",
   "Last 12M": "近 12 月",
@@ -401,12 +419,14 @@ const zhCN: Record<string, string> = {
   Custom: "自定义",
   From: "起",
   To: "止",
+  "Start date must not be after end date.": "开始日期不能晚于结束日期。",
   "Loading report…": "正在生成财务报告…",
   "Copy MD": "复制 MD",
   "Download MD": "下载 MD",
   "Print / PDF": "打印 / PDF",
   "Report copied to clipboard.": "已复制 Markdown 财报到剪贴板。",
   "Markdown downloaded.": "已下载 Markdown 财报。",
+  "1 month": "1 个月",
   "{value} months": "{value} 个月",
   "{value} active": "{value} 月活跃",
   "Closing net worth": "期末总净资产",
@@ -489,6 +509,11 @@ const zhCN: Record<string, string> = {
   "None (top-level)": "无（作为一级分类）",
   "Delete account": "删除账户",
   "Confirm delete account": "确认删除账户",
+  "Category settings": "分类设置",
+  "Delete category": "删除分类",
+  "Confirm delete category": "确认删除分类",
+  "FX Gain/Loss": "汇兑损益",
+  "Too many failed login attempts. Try again later.": "登录失败次数过多，请稍后再试。",
   "Back to accounts": "返回账户列表",
   "Please enter your access token.": "请输入访问令牌。",
   "Set via TOPAZ_AUTH_TOKEN or read from <db>.auth-token.": "通过 TOPAZ_AUTH_TOKEN 设置，或查看 <db>.auth-token 文件。",

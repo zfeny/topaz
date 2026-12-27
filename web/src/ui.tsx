@@ -121,11 +121,13 @@ export function Form({ children, ...props }: ComponentProps<"form">) {
         event.preventDefault();
         const field = event.target;
         if (
-          (field instanceof HTMLInputElement || field instanceof HTMLSelectElement) &&
-          field === event.currentTarget.querySelector(":invalid")
+          (field instanceof HTMLInputElement ||
+            field instanceof HTMLSelectElement ||
+            field instanceof HTMLTextAreaElement) &&
+          field === event.currentTarget.querySelector("input:invalid, select:invalid, textarea:invalid")
         ) {
           field.focus();
-          setInvalid(field);
+          setInvalid(field instanceof HTMLTextAreaElement ? undefined : field);
         }
       }}
     >

@@ -3,9 +3,9 @@ import { useEffect, useState } from "react";
 import type { Asset, journalEntries, postings } from "../../src/db/schema";
 import type { getAccrualReport, getBalanceSheet, getCashflowReport, getPeriodReport } from "../../src/engine/reports";
 import type { previewAssetValuation } from "../../src/engine/depreciation";
-import type { listAccounts } from "../../src/queries";
+import type { listAccounts, UserSettings } from "../../src/queries";
 export { fraction };
-export type { AccountEntry } from "../../src/queries";
+export type { AccountEntry, UserSettings } from "../../src/queries";
 export type Account = ReturnType<typeof listAccounts>[number];
 export type Entry = typeof journalEntries.$inferSelect;
 export type Posting = typeof postings.$inferSelect;
@@ -183,6 +183,7 @@ export type Bootstrap = {
   balanceSheet: Sheet;
   entries: (Entry & { postings: Posting[] })[];
   assets: ValuedAsset[];
+  settings?: UserSettings;
 };
 
 export function entryTotalMinor(entry: Bootstrap["entries"][number]) {
@@ -194,7 +195,10 @@ export function entryTotalMinor(entry: Bootstrap["entries"][number]) {
     // Opening equity offsets the net carrying value, including accumulated depreciation.
     return Math.abs(entry.postings.find((p) => p.accountId === "opening-equity")!.baseAmount);
   }
-  return entry.postings.reduce((sum, p) => sum + Math.max(0, p.baseAmount), 0);
+  return entry.postings.reduce(
+    (sum, p) => sum + (p.accountId === "fx-pnl" ? 0 : Math.max(0, p.baseAmount)),
+    0,
+  );
 }
 
 export function walletGroups(accounts: Account[]) {

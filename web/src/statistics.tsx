@@ -637,12 +637,13 @@ export function Overview({
   month: string;
   asOf: string;
   budget: number;
-  saveBudget: (amount: number) => void;
+  saveBudget: (amount: number) => Promise<void> | void;
   go: (url: string, opts?: NavigateOptions) => void;
   done: (msg: Notice) => void;
 }) {
   const { t } = useI18n();
   const [editingBudget, setEditingBudget] = useState(false);
+  const [budgetBusy, setBudgetBusy] = useState(false);
   const [amount, setAmount] = useState((budget / 100).toFixed(2));
   const [error, setError] = useState("");
 
@@ -653,7 +654,7 @@ export function Overview({
   );
 
   function openBudgetModal() {
-    setAmount((budget / 100).toFixed(2));
+    setAmount(budget > 0 ? (budget / 100).toFixed(2) : "");
     setError("");
     setEditingBudget(true);
   }
@@ -709,18 +710,22 @@ export function Overview({
       </div>
 
       {editingBudget && (
-        <Modal title={t("Spending budget (CNY)")} close={() => setEditingBudget(false)}>
+        <Modal title={t("Spending budget (CNY)")} close={() => !budgetBusy && setEditingBudget(false)} preventBackdropClose={budgetBusy}>
           <Form
             className="entry-form"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
+              setBudgetBusy(true);
+              setError("");
               try {
                 const minor = minorUnits(amount, "CNY");
                 if (minor <= 0) throw new Error("Budget must be greater than zero.");
-                saveBudget(minor);
+                await saveBudget(minor);
                 setEditingBudget(false);
               } catch (err) {
                 setError((err as Error).message);
+              } finally {
+                setBudgetBusy(false);
               }
             }}
           >
@@ -732,12 +737,15 @@ export function Overview({
                 inputMode="decimal"
                 min="0.01"
                 step="0.01"
+                placeholder="2000.00"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
               />
             </label>
             {error && <Alert>{error}</Alert>}
-            <button className="primary full-mobile-btn">{t("Save budget")}</button>
+            <button className="primary full-mobile-btn" disabled={budgetBusy}>
+              {t(budgetBusy ? "Saving…" : "Save budget")}
+            </button>
           </Form>
         </Modal>
       )}

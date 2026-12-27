@@ -277,7 +277,7 @@ test("SDK client discovers six tools, posts an asset, values it and reads the re
       const [content] = r.content as { type: "text"; text: string }[];
       return JSON.parse(content.text);
     };
-    expect((await call("topaz_list_accounts")).length).toBe(16);
+    expect((await call("topaz_list_accounts")).length).toBe(17);
     const { assetId } = await call("topaz_post_intent", {
       intent: {
         entryDate: date,
@@ -437,14 +437,14 @@ test("account balances use signed original units and locked CNY amounts, includi
   expect(response.status).toBe(200);
   const rows = await response.json();
   for (const [id, origBalanceMinor, baseBalanceMinor] of [
-    ["thb", 1000729, 200132], ["expense-01", 68, 68], ["opening-equity", -200200, -200200], ["cash", 0, 0],
+    ["thb", 1000729, 200146], ["expense-01", 68, 68], ["fx-pnl", -14, -14], ["opening-equity", -200200, -200200], ["cash", 0, 0],
   ]) {
     expect(rows).toContainEqual(expect.objectContaining({ id, origBalanceMinor, baseBalanceMinor }));
   }
   expect(rows).toContainEqual(expect.objectContaining({ id: "thb", isArchived: true }));
   const ledger = await (await app.request("/api/entries?accountId=thb")).json();
   expect(ledger).toHaveLength(2);
-  expect(ledger).toContainEqual(expect.objectContaining({ accountOrigAmount: -271, accountBaseAmount: -68 }));
+  expect(ledger).toContainEqual(expect.objectContaining({ accountOrigAmount: -271, accountBaseAmount: -54 }));
   expect(ledger).toContainEqual(expect.objectContaining({ accountOrigAmount: 1001000, accountBaseAmount: 200200 }));
 });
 
@@ -781,10 +781,216 @@ test("POST /api/accounts validates ISO-4217 currencies and DELETE /api/accounts/
   })).status).toBe(201);
   expect((await app.request(`/api/accounts/${usdAccount.id}`, { method: "DELETE" })).status).toBe(400);
 
-  // transactionsCsv preserves native foreign currency/amount and includes Account/Category columns
+  // transactionsCsv preserves native foreign currency/amount and includes One-off, Account, and Category columns
   const allAccounts = await (await app.request("/api/accounts")).json();
   const entries = await (await app.request("/api/entries")).json();
   const csv = transactionsCsv(entries, allAccounts);
-  expect(csv.split("\n")[0]).toBe("\uFEFFDate,Type,Description,CNY Amount,Foreign Currency,Foreign Amount,Status,Account,Category");
-  expect(csv).toContain('"Coffee USD","35.00","USD","5.00","SETTLED","USD Cash","Basic"');
+  expect(csv.split("\n")[0]).toBe("\uFEFFDate,Type,Description,CNY Amount,Foreign Currency,Foreign Amount,Status,One-off,Account,Category");
+  expect(csv).toContain('"Coffee USD","35.00","USD","5.00","SETTLED","","USD Cash","Basic"');
+});
+
+test("v0.2.1: foreign wallet emptied at different FX rate leaves zero CNY balance and reconciles bridge", async () => {
+  const usd = await (await post("/api/accounts", { name: "USD Wallet", subtype: "CHECKING", currency: "USD" })).json();
+  expect((await post("/api/intents", {
+    type: "OPENING", kind: "ACCOUNT", entryDate: "2026-05-01", description: "Open USD",
+    accountId: usd.id, amountMinor: 100000, fxRate: 7.2,
+  })).status).toBe(201);
+  expect((await post("/api/intents", {
+    type: "TRANSFER", entryDate: "2026-05-10", description: "Empty USD to CNY",
+    fromAccountId: usd.id, toAccountId: "cash", amountMinor: 100000, fxRate: 6.7,
+  })).status).toBe(201);
+
+  const accts = await (await app.request("/api/accounts")).json();
+  expect(accts).toContainEqual(expect.objectContaining({ id: usd.id, origBalanceMinor: 0, baseBalanceMinor: 0 }));
+  expect(accts).toContainEqual(expect.objectContaining({ id: "cash", baseBalanceMinor: 670000 }));
+  expect(accts).toContainEqual(expect.objectContaining({ id: "fx-pnl", baseBalanceMinor: 50000 }));
+
+  const bs = await (await app.request("/api/reports/balance-sheet?asOfDate=2026-05-31")).json();
+  expect(bs.netWorth).toBe(670000);
+  const pr = await (await app.request("/api/reports/period?fromDate=2026-05-01&toDate=2026-05-31")).json();
+  const sum =
+    pr.bridge.openingNetWorth +
+    pr.bridge.operatingIncome +
+    pr.bridge.regularExpense +
+    pr.bridge.extraordinaryExpense +
+    pr.bridge.investmentRevaluation +
+    pr.bridge.depreciation +
+    pr.bridge.disposalPnl +
+    pr.bridge.openingAdjustments;
+  expect(sum).toBe(pr.bridge.closingNetWorth);
+  expect(pr.bridge.closingNetWorth).toBe(670000);
+
+  // entryTotalMinor does not double-count fx-pnl debit
+  const entries: Bootstrap["entries"] = await (await app.request("/api/entries")).json();
+  const transfer = entries.find((e) => e.intentType === "TRANSFER")!;
+  expect(entryTotalMinor(transfer)).toBe(670000);
+});
+
+test("v0.2.1: deleted default category does not resurrect on re-seed", async () => {
+  expect((await app.request("/api/accounts/expense-05", { method: "DELETE" })).status).toBe(204);
+  seedDefaultAccounts(db);
+  const accts = await (await app.request("/api/accounts")).json();
+  expect(accts.find((a: { id: string }) => a.id === "expense-05")).toBeUndefined();
+});
+
+test("v0.2.1: server-side search finds entries beyond 200-row window", async () => {
+  expect((await post("/api/intents", {
+    ...expense, entryDate: "2025-01-02", description: "NeedleInHaystackCoffee", paymentAccountId: "cash", amountMinor: 1200,
+  })).status).toBe(201);
+  for (let i = 0; i < 205; i++) {
+    await post("/api/intents", {
+      ...expense, entryDate: "2026-05-10", description: `Filler ${i}`, paymentAccountId: "cash", amountMinor: 100,
+    });
+  }
+  const found = await (await app.request("/api/entries?q=NeedleInHaystack")).json();
+  expect(found).toHaveLength(1);
+  expect(found[0].description).toBe("NeedleInHaystackCoffee");
+});
+
+test("v0.2.1: server-side settings persist and JSON export/import restores ledger and settings atomically", async () => {
+  const updated = await post("/api/settings", {
+    monthlyBudgetMinor: 350000,
+    defaultPaymentAccountId: "checking",
+    defaultDepreciationMethod: "SYD",
+  }, "PATCH");
+  expect(updated.status).toBe(200);
+  const boot = await (await app.request("/api/bootstrap?month=2026-05&asOfDate=2026-05-31")).json();
+  expect(boot.settings).toEqual({
+    monthlyBudgetMinor: 350000,
+    defaultPaymentAccountId: "checking",
+    defaultDepreciationMethod: "SYD",
+  });
+
+  await post("/api/intents", { ...expense, paymentAccountId: "cash", description: "Before backup", amountMinor: 4200 });
+  const snapshot = await (await app.request("/api/export")).json();
+  expect(snapshot.settings.monthlyBudgetMinor).toBe(350000);
+
+  // Mutate ledger and settings after backup
+  await post("/api/intents", { ...expense, paymentAccountId: "cash", description: "After backup", amountMinor: 9900 });
+  await post("/api/settings", { monthlyBudgetMinor: 100000 }, "PATCH");
+
+  // Import requires confirm=true
+  expect((await post("/api/import", { confirm: false, snapshot })).status).toBe(400);
+  const restored = await post("/api/import", { confirm: true, snapshot });
+  expect(restored.status).toBe(200);
+
+  const entriesAfter = await (await app.request("/api/entries")).json();
+  expect(entriesAfter.map((e: { description: string }) => e.description)).toEqual(["Before backup"]);
+  const settingsAfter = await (await app.request("/api/settings")).json();
+  expect(settingsAfter.monthlyBudgetMinor).toBe(350000);
+});
+
+test("v0.2.1: logout revokes session cookie, login rate-limits brute force, DB file is 0600, and MCP honors X-Forwarded-Proto", async () => {
+  const protectedApp = createApp(db, { authToken: "secret-token" });
+  const login = await protectedApp.request("/api/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: "secret-token" }),
+  });
+  expect(login.status).toBe(200);
+  const cookie = login.headers.get("set-cookie")!.split(";")[0];
+  expect((await protectedApp.request("/api/accounts", { headers: { cookie } })).status).toBe(200);
+
+  // Logout bumps server epoch, immediately revoking previously issued cookie
+  const logout = await protectedApp.request("/api/auth/logout", { method: "POST", headers: { cookie } });
+  expect(logout.status).toBe(200);
+  expect((await protectedApp.request("/api/accounts", { headers: { cookie } })).status).toBe(401);
+
+  // Brute-force login rate limit returns 429 after 10 failures
+  for (let i = 0; i < 10; i++) {
+    const fail = await protectedApp.request("/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-for": "198.51.100.7" },
+      body: JSON.stringify({ token: "wrong" }),
+    });
+    expect(fail.status).toBe(401);
+  }
+  const limited = await protectedApp.request("/api/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-forwarded-for": "198.51.100.7" },
+    body: JSON.stringify({ token: "wrong" }),
+  });
+  expect(limited.status).toBe(429);
+
+  // Reverse-proxy HTTPS Origin passes MCP origin check when X-Forwarded-Proto=https
+  const mcpRes = await protectedApp.request("http://127.0.0.1:10412/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer secret-token",
+      host: "topaz.example.com",
+      origin: "https://topaz.example.com",
+      "x-forwarded-proto": "https",
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } } }),
+  });
+  expect(mcpRes.status).toBe(200);
+
+  // File-backed SQLite DB enforces 0600 permissions
+  const { statSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "topaz-mode-"));
+  const dbPath = join(dir, "ledger.sqlite");
+  let diskDb: ReturnType<typeof openDatabase> | undefined;
+  try {
+    diskDb = openDatabase(dbPath);
+    expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+  } finally {
+    diskDb?.$client.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("v0.2.1: CSV preserves signed loss/opening debt and One-off flag; Markdown escapes pipes", async () => {
+  const { formatPeriodReportMarkdown } = await import("../src/shared/report-markdown");
+  const inv = await (await post("/api/accounts", { name: "Fund | A", subtype: "INVESTMENT", currency: "CNY" })).json();
+  await post("/api/intents", { type: "OPENING", kind: "ACCOUNT", entryDate: "2026-05-01", description: "Init Fund", accountId: inv.id, amountMinor: 10000 });
+  await post("/api/intents", { type: "OPENING", kind: "ACCOUNT", entryDate: "2026-05-01", description: "Init Debt", accountId: "credit", amountMinor: 5000 });
+  await post("/api/intents", { type: "INVEST_REVALUE", entryDate: "2026-05-05", description: "Drop", accountId: inv.id, targetMarketValueMinor: 8000 });
+  await post("/api/intents", { ...expense, entryDate: "2026-05-06", description: "Pipe | Test", paymentAccountId: "cash", amountMinor: 5000, excludeFromBudget: true });
+
+  const allAccounts = await (await app.request("/api/accounts")).json();
+  const entries = await (await app.request("/api/entries")).json();
+  const csv = transactionsCsv(entries, allAccounts);
+  expect(csv).toContain('"INVEST_REVALUE","Drop","-20.00"');
+  expect(csv).toContain('"OPENING","Init Debt","-50.00"');
+  expect(csv).toContain('"Pipe | Test","50.00","","","SETTLED","Yes"');
+
+  const pr = await (await app.request("/api/reports/period?fromDate=2026-05-01&toDate=2026-05-31")).json();
+  const md = formatPeriodReportMarkdown(pr, {
+    locale: "en",
+    formatMoney: (m) => `¥${(m / 100).toFixed(2)}`,
+    currencyCode: "CNY",
+  });
+  expect(md).toContain("Pipe \\| Test");
+});
+
+test("v0.2.1: OPENING ASSET in current unfinished month skips unfinished-month depreciation", async () => {
+  const now = new Date();
+  const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+  const todayIso = `${ym}-${String(now.getUTCDate()).padStart(2, "0")}`;
+  const lastDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
+  if (now.getUTCDate() < lastDay) {
+    const res = await post("/api/intents", {
+      type: "OPENING",
+      kind: "ASSET",
+      entryDate: todayIso,
+      description: "New Laptop",
+      openingMonth: ym,
+      asset: {
+        name: "New Laptop",
+        purchaseDate: `${ym}-01`,
+        purchasePriceMinor: 120000,
+        usefulLifeMonths: 12,
+        salvageValueMinor: 0,
+        deprMethod: "STRAIGHT_LINE",
+      },
+    });
+    expect(res.status).toBe(201);
+    const { assetId } = await res.json();
+    const assets = await (await app.request(`/api/assets?asOfDate=${todayIso}`)).json();
+    const laptop = assets.find((a: { id: string }) => a.id === assetId);
+    expect(laptop.lastDeprMonth).toBeNull();
+    expect(laptop.bookValueMinor).toBe(120000);
+  }
 });
