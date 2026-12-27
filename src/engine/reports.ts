@@ -14,35 +14,52 @@ const byAccount = eq(postings.accountId, accounts.id);
 const total = (...values: number[]) => exact(values.reduce((s, n) => s + BigInt(integer(n)), 0n));
 
 export function getCashflowReport(db: DB, fromDate: string, toDate: string) {
-  const rows = db.select({ flow: journalEntries.cashflowType, amount,
-    outflow: sql<number>`sum(case when ${postings.baseAmount} < 0 then -${postings.baseAmount} else 0 end)` }).from(postings)
+  const rows = db.select({
+    flow: journalEntries.cashflowType,
+    excluded: journalEntries.excludeFromBudget,
+    amount,
+    outflow: sql<number>`sum(case when ${postings.baseAmount} < 0 then -${postings.baseAmount} else 0 end)`,
+  }).from(postings)
     .innerJoin(journalEntries, byEntry).innerJoin(accounts, byAccount).where(and(period(fromDate, toDate),
       inArray(journalEntries.cashflowType, ["OPERATING", "CAPEX", "ASSET_DISPOSE_CASH"]),
-      inArray(accounts.subtype, [...liquidTypes]))).groupBy(journalEntries.cashflowType).all();
+      inArray(accounts.subtype, [...liquidTypes]))).groupBy(journalEntries.cashflowType, journalEntries.excludeFromBudget).all();
   const report = { operating: 0, capex: 0, assetDisposeCash: 0 };
-  let operatingSpend = 0;
+  let operatingSpend = 0, regularSpend = 0, extraordinarySpend = 0;
   for (const row of rows) {
+    const amt = integer(row.amount);
+    const out = integer(row.outflow);
     if (row.flow === "OPERATING") {
-      operatingSpend = integer(row.outflow);
-      report.operating = integer(row.amount);
+      operatingSpend = total(operatingSpend, out);
+      if (row.excluded) extraordinarySpend = total(extraordinarySpend, out);
+      else regularSpend = total(regularSpend, out);
+      report.operating = total(report.operating, amt);
     }
-    if (row.flow === "CAPEX") report.capex = integer(row.amount);
-    if (row.flow === "ASSET_DISPOSE_CASH") report.assetDisposeCash = integer(row.amount);
+    if (row.flow === "CAPEX") report.capex = total(report.capex, amt);
+    if (row.flow === "ASSET_DISPOSE_CASH") report.assetDisposeCash = total(report.assetDisposeCash, amt);
   }
-  return { ...report, operatingSpend, netCashflow: total(...Object.values(report)) };
+  return { ...report, operatingSpend, regularSpend, extraordinarySpend, netCashflow: total(...Object.values(report)) };
 }
 export function getAccrualReport(db: DB, fromDate: string, toDate: string) {
-  const rows = db.select({ subtype: accounts.subtype, amount }).from(postings)
+  const rows = db.select({
+    subtype: accounts.subtype,
+    excluded: journalEntries.excludeFromBudget,
+    amount,
+  }).from(postings)
     .innerJoin(journalEntries, byEntry).innerJoin(accounts, byAccount).where(and(period(fromDate, toDate),
       inArray(journalEntries.intentType, ["EXPENSE", "INCOME", "DEPRECIATION", "ASSET_DISPOSE"]),
       inArray(accounts.subtype, ["OPERATING_INCOME", "OPERATING_EXPENSE", "DEPRECIATION_EXP", "DISPOSAL_PNL"])))
-    .groupBy(accounts.subtype).all();
-  const report = { operatingIncome: 0, operatingExpense: 0, depreciation: 0, disposalPnl: 0 };
+    .groupBy(accounts.subtype, journalEntries.excludeFromBudget).all();
+  const report = { operatingIncome: 0, operatingExpense: 0, regularExpense: 0, extraordinaryExpense: 0, depreciation: 0, disposalPnl: 0 };
   for (const row of rows) {
-    if (row.subtype === "OPERATING_INCOME") report.operatingIncome = -integer(row.amount);
-    if (row.subtype === "OPERATING_EXPENSE") report.operatingExpense = integer(row.amount);
-    if (row.subtype === "DEPRECIATION_EXP") report.depreciation = integer(row.amount);
-    if (row.subtype === "DISPOSAL_PNL") report.disposalPnl = integer(0 - row.amount);
+    const amt = integer(row.amount);
+    if (row.subtype === "OPERATING_INCOME") report.operatingIncome = total(report.operatingIncome, -amt);
+    if (row.subtype === "OPERATING_EXPENSE") {
+      report.operatingExpense = total(report.operatingExpense, amt);
+      if (row.excluded) report.extraordinaryExpense = total(report.extraordinaryExpense, amt);
+      else report.regularExpense = total(report.regularExpense, amt);
+    }
+    if (row.subtype === "DEPRECIATION_EXP") report.depreciation = total(report.depreciation, amt);
+    if (row.subtype === "DISPOSAL_PNL") report.disposalPnl = total(report.disposalPnl, -amt);
   }
   return { ...report, netIncome: total(report.operatingIncome, report.disposalPnl, -report.operatingExpense, -report.depreciation) };
 }
@@ -68,3 +85,5 @@ export function getBalanceSheet(db: DB, asOfDate: string) {
   }
   return { liquid, liquidNetWorth: total(...Object.values(liquid)), receivable, investmentNet, fixedNet, netWorth: exact(netWorth) };
 }
+
+export { getPeriodReport, type BalanceSheetGroupKey, type PeriodExpenseCategoryNode, type PeriodReport } from "./period-report";

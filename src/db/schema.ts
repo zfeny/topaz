@@ -1,12 +1,13 @@
 import { sql } from "drizzle-orm";
 import { check, index, integer, primaryKey, real, sqliteTable, text, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
+import { methods } from "../shared/money";
 
+export { methods };
 export const cardTemplates = ["SINGLE", "GLOBAL_CNY", "MULTI_POCKET"] as const;
 export const rootTypes = ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE"] as const;
 export const subtypes = ["CASH", "CHECKING", "SAVING", "RECEIVABLE", "INVESTMENT", "FIXED_ORIG", "FIXED_DEPR", "CREDIT", "OPENING_EQUITY", "UNREALIZED_PNL", "DEPRECIATION_EXP", "DISPOSAL_PNL", "OPERATING_INCOME", "OPERATING_EXPENSE"] as const;
 export const intentTypes = ["EXPENSE", "INCOME", "TRANSFER", "ASSET_BUY", "ASSET_DISPOSE", "DEPRECIATION", "INVEST_REVALUE", "OPENING"] as const;
 export const cashflowTypes = ["OPERATING", "CAPEX", "ASSET_DISPOSE_CASH", "INVEST_FLOW", "NON_CASH"] as const;
-export const methods = ["STRAIGHT_LINE", "SYD"] as const;
 const statuses = ["ACTIVE", "IDLE", "DISPOSED"] as const;
 const id = () => text("id").primaryKey().$defaultFn(() => crypto.randomUUID());
 const createdAt = () => text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`);
@@ -37,6 +38,7 @@ export const journalEntries = sqliteTable("journal_entries", {
   cashflowType: text("cashflow_type", { enum: cashflowTypes }).notNull(),
   settlementStatus: text("settlement_status", { enum: ["SETTLED", "ESTIMATED"] }).notNull().default("SETTLED"),
   spentCurrency: text("spent_currency"), spentAmountMinor: integer("spent_amount_minor"),
+  excludeFromBudget: integer("exclude_from_budget", { mode: "boolean" }).notNull().default(false),
   sourceIntentJson: text("source_intent_json").notNull(),
   tags: text().notNull().default("[]"), createdAt: createdAt(),
 }, t => [allowed(t.intentType, intentTypes), allowed(t.cashflowType, cashflowTypes), index("journal_date").on(t.entryDate)]);

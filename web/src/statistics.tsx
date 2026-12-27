@@ -1,12 +1,33 @@
 import { useState } from "react";
-import { Box, ChartNoAxesColumnIncreasing, CircleDollarSign, Landmark, Pencil, Wallet } from "lucide-react";
-import { minorUnits, today, type Accrual, type Bootstrap, type Cashflow, type Sheet } from "./data";
-import { useI18n } from "./i18n";
-import { Comparison } from "./ledger";
+import {
+  ArrowRight,
+  Box,
+  ChartNoAxesColumnIncreasing,
+  ChevronDown,
+  ChevronUp,
+  CircleDollarSign,
+  FileSpreadsheet,
+  Landmark,
+  Pencil,
+  Wallet,
+} from "lucide-react";
+import { api, minorUnits, today, useLoad, type Accrual, type Bootstrap, type Cashflow, type Sheet } from "./data";
+import { DISPLAY_CURRENCIES, useI18n, type DisplayCurrency, type Notice } from "./i18n";
+import { Entries } from "./ledger";
+import type { NavigateOptions } from "./nav";
 import { Alert, Form, Modal } from "./ui";
 
+export function pendingDepreciation(assets: Bootstrap["assets"], month: string) {
+  return assets.reduce((sum, asset) => {
+    if (asset.status === "DISPOSED" || (asset.lastDeprMonth !== null && asset.lastDeprMonth >= month)) return sum;
+    return sum + asset.valuation.monthToDateCharge;
+  }, 0);
+}
+
+// Preserved export for compatibility; used in compact form on Overview.
 export function NetWorth({ sheet }: { sheet: Sheet }) {
   const { t, money, liquidName } = useI18n();
+  const otherAssets = sheet.netWorth - (sheet.liquidNetWorth + sheet.investmentNet + sheet.fixedNet);
   return (
     <>
       <div className="section-heading">
@@ -53,10 +74,10 @@ export function NetWorth({ sheet }: { sheet: Sheet }) {
               <details className="balances">
                 <summary>{t(hint)}</summary>
                 <dl>
-                  {Object.entries(sheet.liquid).map(([name, value]) => (
+                  {Object.entries(sheet.liquid).map(([name, val]) => (
                     <div key={name}>
-                      <dt className="capitalize">{liquidName(name as keyof typeof sheet.liquid)}</dt>
-                      <dd>{money(value)}</dd>
+                      <dt>{liquidName(name)}</dt>
+                      <dd>{money(val)}</dd>
                     </div>
                   ))}
                 </dl>
@@ -66,12 +87,243 @@ export function NetWorth({ sheet }: { sheet: Sheet }) {
             )}
           </section>
         ))}
+        {otherAssets !== 0 && (
+          <section className="panel worth">
+            <div className="worth-head">
+              <h3>{t("Other assets")}</h3>
+            </div>
+            <strong className="stat">{money(otherAssets)}</strong>
+          </section>
+        )}
       </div>
     </>
   );
 }
 
-function MonthlyCosts({
+function WealthHero({
+  sheet,
+  accounts,
+  asOfBalances,
+  assets,
+  asOf,
+  go,
+}: {
+  sheet: Sheet;
+  accounts: Bootstrap["accounts"];
+  asOfBalances?: Record<string, number>;
+  assets: Bootstrap["assets"];
+  asOf: string;
+  go: (url: string, opts?: NavigateOptions) => void;
+}) {
+  const { t, date, money, liquidName, displayCurrency, setDisplayCurrency } = useI18n();
+  type Bucket = "liquid" | "invest" | "fixed" | "other";
+  const [openBucket, setOpenBucket] = useState<Bucket | null>(null);
+  const otherAssets = sheet.netWorth - (sheet.liquidNetWorth + sheet.investmentNet + sheet.fixedNet);
+
+  const toggleBucket = (bucket: Bucket) =>
+    setOpenBucket((prev) => (prev === bucket ? null : bucket));
+
+  const balOf = (acc: Bootstrap["accounts"][number]) =>
+    asOfBalances ? (asOfBalances[acc.id] ?? 0) : acc.baseBalanceMinor;
+
+  const investRows = accounts
+    .filter((a) => a.subtype === "INVESTMENT")
+    .map((a) => ({ id: a.id, name: a.name, value: balOf(a) }))
+    .filter((r) => r.value !== 0)
+    .sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+
+  const fixedRows = assets
+    .filter((a) => a.bookValueMinor !== 0)
+    .map((a) => ({ id: a.id, name: a.name, value: a.bookValueMinor }))
+    .sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+
+  const otherRows = accounts
+    .filter(
+      (a) =>
+        a.subtype === "RECEIVABLE" ||
+        (["CASH", "CHECKING", "SAVING", "CREDIT"].includes(a.subtype) && !a.includeInLiquid),
+    )
+    .map((a) => ({ id: a.id, name: a.name, value: balOf(a) }))
+    .filter((r) => r.value !== 0)
+    .sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+
+  const activeBucket = openBucket === "other" && otherAssets === 0 ? null : openBucket;
+
+  return (
+    <section className="wealth-hero" aria-label={t("Net worth as of {value}", date(asOf))}>
+      <div className="contours" aria-hidden="true">
+        {Array.from({ length: 8 }, (_, i) => (
+          <i key={i} style={{ inset: i * 14 }} />
+        ))}
+      </div>
+      <div className="wealth-hero-top">
+        <div>
+          <span className="wealth-kicker">
+            <Wallet size={15} />
+            {t("Net worth")} · {t("As of {value}", date(asOf))}
+          </span>
+          <strong className="wealth-total">{money(sheet.netWorth)}</strong>
+        </div>
+        <div className="wealth-hero-controls">
+          <button
+            type="button"
+            className="hero-report-btn"
+            onClick={() => go("/report", { scroll: "top" })}
+          >
+            <FileSpreadsheet size={13} />
+            <span>{t("View report")}</span>
+          </button>
+          <label className="hero-ccy-switch" aria-label={t("Display currency")}>
+            <select
+              value={displayCurrency}
+              onChange={(e) => setDisplayCurrency(e.target.value as DisplayCurrency)}
+            >
+              {DISPLAY_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div className="wealth-breakdown">
+        {(
+          [
+            { key: "liquid" as const, label: "Liquid", value: sheet.liquidNetWorth },
+            { key: "invest" as const, label: "Invest", value: sheet.investmentNet },
+            { key: "fixed" as const, label: "Fixed", value: sheet.fixedNet },
+            ...(otherAssets !== 0
+              ? [{ key: "other" as const, label: "Other assets", value: otherAssets }]
+              : []),
+          ]
+        ).map((item) => {
+          const isOpen = activeBucket === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className={isOpen ? "wealth-metric wealth-metric-btn is-open" : "wealth-metric wealth-metric-btn"}
+              aria-expanded={isOpen}
+              onClick={() => toggleBucket(item.key)}
+            >
+              <span>
+                {t(item.label)}
+                {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              </span>
+              <b>{money(item.value)}</b>
+            </button>
+          );
+        })}
+      </div>
+
+      {activeBucket === "liquid" && (
+        <div className="wealth-drawer">
+          <div className="wealth-liquid-detail">
+            {Object.entries(sheet.liquid).map(([key, val]) => (
+              <div key={key} className="wealth-drawer-static">
+                <span>{liquidName(key)}</span>
+                <b>{money(val)}</b>
+              </div>
+            ))}
+          </div>
+          <div className="wealth-drawer-foot">
+            <button type="button" className="wealth-drawer-link" onClick={() => go("/accounts", { scroll: "top" })}>
+              {t("View accounts")} <ArrowRight size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeBucket === "invest" && (
+        <div className="wealth-drawer">
+          {investRows.length ? (
+            <div className="wealth-liquid-detail">
+              {investRows.map((row) => (
+                <button
+                  key={row.id}
+                  type="button"
+                  className="wealth-drawer-row"
+                  onClick={() => go(`/accounts?accountId=${encodeURIComponent(row.id)}`, { scroll: "top" })}
+                >
+                  <span>{row.name}</span>
+                  <b>{money(row.value)}</b>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="wealth-drawer-empty">{t("No investment balances")}</p>
+          )}
+          <div className="wealth-drawer-foot">
+            <button
+              type="button"
+              className="wealth-drawer-link"
+              onClick={() => go("/accounts?group=Investment", { scroll: "top" })}
+            >
+              {t("View investments")} <ArrowRight size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeBucket === "fixed" && (
+        <div className="wealth-drawer">
+          {fixedRows.length ? (
+            <div className="wealth-liquid-detail">
+              {fixedRows.map((row) => (
+                <div key={row.id} className="wealth-drawer-static">
+                  <span>{row.name}</span>
+                  <b>{money(row.value)}</b>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="wealth-drawer-empty">{t("No active fixed assets")}</p>
+          )}
+          <div className="wealth-drawer-foot">
+            <button
+              type="button"
+              className="wealth-drawer-link"
+              onClick={() => go("/accounts?tab=assets", { scroll: "top" })}
+            >
+              {t("View fixed assets")} <ArrowRight size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeBucket === "other" && (
+        <div className="wealth-drawer">
+          {otherRows.length ? (
+            <div className="wealth-liquid-detail">
+              {otherRows.map((row) => (
+                <button
+                  key={row.id}
+                  type="button"
+                  className="wealth-drawer-row"
+                  onClick={() => go(`/accounts?accountId=${encodeURIComponent(row.id)}`, { scroll: "top" })}
+                >
+                  <span>{row.name}</span>
+                  <b>{money(row.value)}</b>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="wealth-drawer-empty">{t("No other asset balances")}</p>
+          )}
+          <div className="wealth-drawer-foot">
+            <button type="button" className="wealth-drawer-link" onClick={() => go("/accounts", { scroll: "top" })}>
+              {t("View accounts")} <ArrowRight size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function MonthlyPulse({
   cash,
   accrual,
   liveDepr,
@@ -85,30 +337,33 @@ function MonthlyCosts({
   editBudget: () => void;
 }) {
   const { t, money } = useI18n();
-  const capex = -cash.capex,
-    spend = cash.operatingSpend + capex,
-    used = (spend / budget) * 100;
-  const cost = accrual.operatingExpense + accrual.depreciation - accrual.disposalPnl;
+  const capex = -cash.capex;
+  const regularSpend = cash.regularSpend;
+  const extraordinarySpend = cash.extraordinarySpend;
+  const used = budget > 0 ? (regularSpend / budget) * 100 : 0;
+  const regularCost = accrual.regularExpense + accrual.depreciation - accrual.disposalPnl;
+  const totalInflow = cash.operating + cash.operatingSpend + cash.assetDisposeCash;
+  const totalOutflow = cash.operatingSpend - cash.capex;
+
   return (
-    <>
-      <div className="hero-grid">
-        <section className="budget-card">
-          <div className="contours" aria-hidden="true">
-            {Array.from({ length: 10 }, (_, i) => (
-              <i key={i} style={{ inset: i * 12 }} />
-            ))}
+    <div className="overview-pulse-grid">
+      <section className="panel budget-panel">
+        <div className="panel-head-row">
+          <div className="card-caption">
+            <span className="small-icon sand">
+              <Wallet size={15} />
+            </span>
+            {t("Monthly budget")}
           </div>
-          <div className="hero-content">
-            <div className="card-caption">
-              <Wallet size={17} />
-              {t("Monthly cashflow spend")}
-            </div>
-            <div className="big-money">{money(spend)}</div>
-            <button className="budget-edit" onClick={editBudget}>
-              {t("of {value} budget", money(budget))} <Pencil size={12} />
-            </button>
+          <button type="button" className="text-btn budget-inline-edit" onClick={editBudget}>
+            {budget > 0 ? t("of {value} budget", money(budget)) : t("Set monthly budget")} <Pencil size={12} />
+          </button>
+        </div>
+        <strong className="stat">{money(regularSpend)}</strong>
+        {budget > 0 ? (
+          <>
             <div
-              className="bar"
+              className="bar light"
               role="meter"
               aria-label={t("Budget used")}
               aria-valuemin={0}
@@ -118,59 +373,92 @@ function MonthlyCosts({
               <span
                 style={{
                   width: Math.min(100, used) + "%",
-                  background: `linear-gradient(90deg,#f5d087 ${spend ? (cash.operatingSpend / spend) * 100 : 0}%,#de9050 0)`,
+                  background: regularSpend > budget ? "#c96a3a" : "#d89d34",
                 }}
               />
             </div>
             <div className="bar-labels">
-              <strong>{t("{value}% used", Math.round(used))}</strong>
-              <span>
+              <strong className="budget-pct">{t("{value}% used", Math.round(used))}</strong>
+              <span className={regularSpend > budget ? "over-budget" : undefined}>
                 {t(
-                  spend > budget ? "{value} over budget" : "{value} remaining",
-                  money(Math.abs(budget - spend)),
+                  regularSpend > budget ? "{value} over budget" : "{value} remaining",
+                  money(Math.abs(budget - regularSpend)),
                 )}
               </span>
             </div>
-            <div className="hero-foot">
-              <span>
-                <i className="dot gold" />
-                {t("Operating spend")} <b>{money(cash.operatingSpend)}</b>
-              </span>
-              <span>
-                <i className="dot orange" />
-                {t("CapEx")} <b>{money(capex)}</b>
-              </span>
-            </div>
-          </div>
-        </section>
-        <section className="panel cost-card">
+          </>
+        ) : (
+          <p className="field-hint">{t("No monthly budget set yet.")}</p>
+        )}
+        <div className="pulse-foot">
+          <span>
+            <i className="dot gold" />
+            {t("Regular spend")} <b>{money(regularSpend)}</b>
+          </span>
+          {extraordinarySpend > 0 && (
+            <span>
+              <i className="dot slate" />
+              {t("One-off / extraordinary")} <b>{money(extraordinarySpend)}</b>
+            </span>
+          )}
+          {capex > 0 && (
+            <span>
+              <i className="dot orange" />
+              {t("CapEx")} <b>{money(capex)}</b>
+            </span>
+          )}
+        </div>
+      </section>
+
+      <section className="panel cost-card">
+        <div className="panel-head-row">
           <div className="card-caption">
             <span className="small-icon">
-              <CircleDollarSign size={17} />
+              <CircleDollarSign size={15} />
             </span>
-            {t("Monthly real cost")}
+            {t("Recurring monthly cost")}
           </div>
-          <strong className="stat">{money(cost)}</strong>
           <span className="sub">{t("Accrual basis")}</span>
-          <dl>
+        </div>
+        <strong className="stat">{money(regularCost)}</strong>
+        <dl>
+          <div>
+            <dt>{t("Regular spend")}</dt>
+            <dd>{money(accrual.regularExpense)}</dd>
+          </div>
+          <div>
+            <dt>{t(liveDepr ? "Depreciation (MTD)" : "Depreciation")}</dt>
+            <dd>{money(accrual.depreciation)}</dd>
+          </div>
+          {accrual.disposalPnl !== 0 && (
             <div>
-              <dt>{t("Operating expenses")}</dt>
-              <dd>{money(accrual.operatingExpense)}</dd>
+              <dt>{t("Sale gain / loss")}</dt>
+              <dd>{money(accrual.disposalPnl)}</dd>
             </div>
-            <div>
-              <dt>{t(liveDepr ? "Depreciation (MTD)" : "Depreciation")}</dt>
-              <dd>{money(accrual.depreciation)}</dd>
+          )}
+          {accrual.extraordinaryExpense > 0 && (
+            <div className="cost-extraordinary-row">
+              <dt>{t("One-off expenses")}</dt>
+              <dd>{money(accrual.extraordinaryExpense)}</dd>
             </div>
-            {accrual.disposalPnl !== 0 && (
-              <div>
-                <dt>{t("Sale gain / loss")}</dt>
-                <dd>{money(accrual.disposalPnl)}</dd>
-              </div>
-            )}
-          </dl>
-        </section>
-      </div>
-    </>
+          )}
+        </dl>
+        <div className="cashflow-mini">
+          <div>
+            <span>{t("Cash inflow")}</span>
+            <b className="positive">{money(totalInflow)}</b>
+          </div>
+          <div>
+            <span>{t("Cash outflow")}</span>
+            <b>{money(totalOutflow > 0 ? -totalOutflow : 0)}</b>
+          </div>
+          <div>
+            <span>{t("Net cashflow")}</span>
+            <b>{money(cash.netCashflow)}</b>
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }
 
@@ -178,17 +466,37 @@ const pieColors = ["#303a29", "#cb9e52", "#de9050", "#5f7d65", "#8a7968", "#4a6b
 
 function ExpenseBreakdown({ accounts, entries }: Pick<Bootstrap, "accounts" | "entries">) {
   const { t, accountName, money } = useI18n();
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [includeOneOff, setIncludeOneOff] = useState(false);
+  const [groupByParent, setGroupByParent] = useState(true);
+  const activeId = hoveredId ?? selectedId;
+
+  const accountById = new Map(accounts.map((a) => [a.id, a]));
+  const hasHierarchy = accounts.some(
+    (a) => a.subtype === "OPERATING_EXPENSE" && a.parentId && accountById.has(a.parentId),
+  );
+  const hasOneOff = entries.some((e) => e.intentType === "EXPENSE" && e.excludeFromBudget);
+
   const totals = new Map<string, number>();
   for (const entry of entries) {
     if (entry.intentType !== "EXPENSE") continue;
-    for (const p of entry.postings) totals.set(p.accountId, (totals.get(p.accountId) ?? 0) + p.baseAmount);
+    if (!includeOneOff && entry.excludeFromBudget) continue;
+    for (const p of entry.postings) {
+      const acc = accountById.get(p.accountId);
+      if (!acc || acc.subtype !== "OPERATING_EXPENSE") continue;
+      const bucketId =
+        hasHierarchy && groupByParent && acc.parentId && accountById.has(acc.parentId)
+          ? acc.parentId
+          : acc.id;
+      totals.set(bucketId, (totals.get(bucketId) ?? 0) + p.baseAmount);
+    }
   }
-  const rows = accounts
-    .filter((a) => a.subtype === "OPERATING_EXPENSE" && (totals.get(a.id) ?? 0) > 0)
-    .map((account, index) => ({
-      account,
-      value: totals.get(account.id)!,
+  const rows = [...totals.entries()]
+    .filter(([, value]) => value > 0)
+    .map(([id, value], index) => ({
+      account: accountById.get(id)!,
+      value,
       color: pieColors[index % pieColors.length],
     }))
     .sort((a, b) => b.value - a.value);
@@ -205,83 +513,144 @@ function ExpenseBreakdown({ accounts, entries }: Pick<Bootstrap, "accounts" | "e
   });
   const active = slices.find((s) => s.account.id === activeId);
 
+  const toggle = (id: string) => {
+    setSelectedId((prev) => (prev === id ? null : id));
+    setHoveredId(null);
+  };
+
   return (
     <section className="panel breakdown">
       <div className="section-heading">
         <h2>{t("Expenses by category")}</h2>
-        {total > 0 && <span className="sub">{money(total)}</span>}
+        <div className="donut-controls">
+          {hasHierarchy && (
+            <button
+              type="button"
+              className="mini-toggle-pill"
+              aria-pressed={groupByParent}
+              onClick={() => {
+                setGroupByParent((v) => !v);
+                setSelectedId(null);
+              }}
+            >
+              {t(groupByParent ? "By parent" : "By subcategory")}
+            </button>
+          )}
+          {hasOneOff && (
+            <button
+              type="button"
+              className={includeOneOff ? "mini-toggle-pill is-on" : "mini-toggle-pill"}
+              aria-pressed={includeOneOff}
+              onClick={() => {
+                setIncludeOneOff((v) => !v);
+                setSelectedId(null);
+              }}
+            >
+              {t("Include one-off")}
+            </button>
+          )}
+          {total > 0 && <span className="sub">{money(total)}</span>}
+        </div>
       </div>
       {!rows.length ? (
-        <p className="sub">{t("No expenses this month")}</p>
+        <p className="sub">{t(hasOneOff && !includeOneOff ? "No daily expenses this month" : "No expenses this month")}</p>
       ) : (
-        <div className="breakdown-body">
-          <div className="pie-wrap">
-            <svg viewBox="0 0 180 180" className="pie-svg" role="img" aria-label={t("Expenses by category")}>
-              <circle cx="90" cy="90" r={r} fill="none" stroke="#efefe7" strokeWidth="26" />
-              {slices.map((slice) => (
-                <circle
-                  key={slice.account.id}
-                  cx="90"
-                  cy="90"
-                  r={r}
-                  fill="none"
-                  stroke={slice.color}
-                  strokeWidth={activeId && activeId !== slice.account.id ? 22 : 26}
-                  strokeDasharray={`${slice.length} ${circumference}`}
-                  strokeDashoffset={-slice.offset}
-                  transform="rotate(-90 90 90)"
-                  style={{ opacity: activeId && activeId !== slice.account.id ? 0.35 : 1, transition: "all .15s ease", cursor: "pointer" }}
-                  onMouseEnter={() => setActiveId(slice.account.id)}
-                  onMouseLeave={() => setActiveId(null)}
-                />
-              ))}
-            </svg>
-            <div className="pie-center">
-              <small>{active ? accountName(active.account) : t("Total")}</small>
-              <strong>{money(active ? active.value : total)}</strong>
-              {active && <span>{Math.round(active.share * 100)}%</span>}
+        <>
+          <div className="breakdown-body">
+            <div className="pie-wrap">
+              <svg viewBox="0 0 180 180" className="pie-svg" role="img" aria-label={t("Expenses by category")}>
+                <circle cx="90" cy="90" r={r} fill="none" stroke="#efefe7" strokeWidth="26" />
+                {slices.map((slice) => (
+                  <circle
+                    key={slice.account.id}
+                    cx="90"
+                    cy="90"
+                    r={r}
+                    fill="none"
+                    stroke={slice.color}
+                    strokeWidth={activeId && activeId !== slice.account.id ? 22 : 26}
+                    strokeDasharray={`${slice.length} ${circumference}`}
+                    strokeDashoffset={-slice.offset}
+                    transform="rotate(-90 90 90)"
+                    style={{
+                      opacity: activeId && activeId !== slice.account.id ? 0.35 : 1,
+                      transition: "all .15s ease",
+                      cursor: "pointer",
+                    }}
+                    onClick={() => toggle(slice.account.id)}
+                    onMouseEnter={() => setHoveredId(slice.account.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                  />
+                ))}
+              </svg>
+              <div className="pie-center">
+                <small>{active ? accountName(active.account) : t("Total")}</small>
+                <strong>{money(active ? active.value : total)}</strong>
+                {active && <span>{Math.round(active.share * 100)}%</span>}
+              </div>
             </div>
+            <ul className="breakdown-legend">
+              {slices.map((slice) => (
+                <li key={slice.account.id} className={activeId === slice.account.id ? "active" : undefined}>
+                  <button
+                    type="button"
+                    className="legend-btn"
+                    aria-pressed={selectedId === slice.account.id}
+                    onClick={() => toggle(slice.account.id)}
+                    onMouseEnter={() => setHoveredId(slice.account.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                  >
+                    <span className="breakdown-label">
+                      <i className="breakdown-swatch" style={{ background: slice.color }} />
+                      {accountName(slice.account)}
+                    </span>
+                    <span className="breakdown-meta">
+                      <small>{Math.round(slice.share * 100)}%</small>
+                      <b>{money(slice.value)}</b>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
           </div>
-          <ul className="breakdown-legend">
-            {slices.map((slice) => (
-              <li
-                key={slice.account.id}
-                className={activeId === slice.account.id ? "active" : undefined}
-                onMouseEnter={() => setActiveId(slice.account.id)}
-                onMouseLeave={() => setActiveId(null)}
-              >
-                <span className="breakdown-label">
-                  <i className="breakdown-swatch" style={{ background: slice.color }} />
-                  {accountName(slice.account)}
-                </span>
-                <span className="breakdown-meta">
-                  <small>{Math.round(slice.share * 100)}%</small>
-                  <b>{money(slice.value)}</b>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
+          <p className="sub breakdown-hint">{t("Tap a category to inspect")}</p>
+        </>
       )}
     </section>
   );
 }
 
-export function Statistics({
+export function Overview({
   data,
+  stale,
+  version,
   month,
+  asOf,
   budget,
   saveBudget,
+  go,
+  done,
 }: {
   data: Bootstrap;
+  stale?: boolean;
+  version: number;
   month: string;
+  asOf: string;
   budget: number;
   saveBudget: (amount: number) => void;
+  go: (url: string, opts?: NavigateOptions) => void;
+  done: (msg: Notice) => void;
 }) {
   const { t } = useI18n();
   const [editingBudget, setEditingBudget] = useState(false);
   const [amount, setAmount] = useState((budget / 100).toFixed(2));
   const [error, setError] = useState("");
+
+  const recentState = useLoad(
+    "recent/" + version,
+    () => api<Bootstrap["entries"]>("entries?limit=5"),
+    { keepPrevious: true },
+  );
 
   function openBudgetModal() {
     setAmount((budget / 100).toFixed(2));
@@ -289,25 +658,56 @@ export function Statistics({
     setEditingBudget(true);
   }
 
-  const pendingDepr = month !== today().slice(0, 7) ? 0 : data.assets.reduce((sum, a) => {
-    if (a.status !== "ACTIVE" || (a.lastDeprMonth !== null && a.lastDeprMonth >= month)) return sum;
-    return sum + a.valuation.monthToDateCharge;
-  }, 0);
+  const pendingDepr = month === today().slice(0, 7) ? pendingDepreciation(data.assets, month) : 0;
   const liveDepr = pendingDepr > 0;
   const effectiveAccrual = liveDepr
-    ? { ...data.accrual, depreciation: data.accrual.depreciation + pendingDepr, netIncome: data.accrual.netIncome - pendingDepr }
+    ? {
+        ...data.accrual,
+        depreciation: data.accrual.depreciation + pendingDepr,
+        netIncome: data.accrual.netIncome - pendingDepr,
+      }
     : data.accrual;
 
+  const recentEntries = recentState.data ?? data.entries.slice(0, 5);
+
   return (
-    <div className="stats-sections">
-      <MonthlyCosts cash={data.cashflow} accrual={effectiveAccrual} liveDepr={liveDepr} budget={budget} editBudget={openBudgetModal} />
-      <div className="stats-mid-grid">
-        <Comparison cash={data.cashflow} />
+    <div className={stale ? "overview-stack is-stale" : "overview-stack"}>
+      <WealthHero
+        sheet={data.balanceSheet}
+        accounts={data.accounts}
+        asOfBalances={data.asOfBalances}
+        assets={data.assets}
+        asOf={asOf}
+        go={go}
+      />
+
+      <MonthlyPulse
+        cash={data.cashflow}
+        accrual={effectiveAccrual}
+        liveDepr={liveDepr}
+        budget={budget}
+        editBudget={openBudgetModal}
+      />
+
+      <div className="overview-lower-grid">
         <ExpenseBreakdown accounts={data.accounts} entries={data.entries} />
+
+        <section className="panel activity recent-activity-panel">
+          <div className="section-heading">
+            <h2>{t("Recent activity")}</h2>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => go("/ledger", { scroll: "top" })}
+            >
+              {t("View all")}
+              <ArrowRight size={14} />
+            </button>
+          </div>
+          <Entries entries={recentEntries} accounts={data.accounts} done={done} compact />
+        </section>
       </div>
-      <div className="net-worth">
-        <NetWorth sheet={data.balanceSheet} />
-      </div>
+
       {editingBudget && (
         <Modal title={t("Spending budget (CNY)")} close={() => setEditingBudget(false)}>
           <Form
@@ -329,6 +729,7 @@ export function Statistics({
               <input
                 required
                 type="number"
+                inputMode="decimal"
                 min="0.01"
                 step="0.01"
                 value={amount}
@@ -336,10 +737,13 @@ export function Statistics({
               />
             </label>
             {error && <Alert>{error}</Alert>}
-            <button className="primary">{t("Save budget")}</button>
+            <button className="primary full-mobile-btn">{t("Save budget")}</button>
           </Form>
         </Modal>
       )}
     </div>
   );
 }
+
+// Keep Statistics alias exported for backwards compatibility.
+export { Overview as Statistics };

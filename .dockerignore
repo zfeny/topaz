@@ -1,0 +1,12 @@
+.git
+.playwright-cli
+node_modules
+web/dist
+docs
+tests
+*.sqlite*
+*.db
+*.auth-token
+.env*
+*.log
+coverage

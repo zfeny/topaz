@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { openDatabase } from "../src/db";
 import { accounts, postings } from "../src/db/schema";
 import { postIntent } from "../src/engine/intents";
+import { convert, fraction, requireThat } from "../src/shared/money";
 import { seed } from "../src/engine/seed";
 
 interface EzAccount {
@@ -64,6 +65,11 @@ function mapAccountSubtype(category: number): {
 function formatLocalDate(ms: number, utcOffsetMinutes: number): string {
   const shifted = new Date(ms + utcOffsetMinutes * 60_000);
   return shifted.toISOString().slice(0, 10);
+}
+
+function impliedRate(baseMinor: number, foreignMinor: number, currency: string) {
+  requireThat(baseMinor > 0 && foreignMinor > 0, "Transfer amounts must be positive after CNY rounding");
+  return (baseMinor / 100) / (foreignMinor / 10 ** fraction(currency));
 }
 
 async function main() {
@@ -144,7 +150,10 @@ async function main() {
     const acct = acctMap.get(t.account_id);
     if (!acct) throw new Error(`Missing account ${t.account_id} for tx ${t.transaction_id}`);
     const acctId = `ezbk-acc-${t.account_id}`;
-    const fxRate = (await resolveRate(dst, acct.currency, date)).rate;
+    const toAcct = t.type === 4 ? acctMap.get(t.related_account_id) : undefined;
+    const fxRate = toAcct?.currency === "CNY" && acct.currency !== "CNY" && t.related_account_amount > 0
+      ? impliedRate(t.related_account_amount, t.amount, acct.currency)
+      : (await resolveRate(dst, acct.currency, date)).rate;
 
     if (t.type === 1) {
       const amountMinor = acct.category === 3 ? -t.amount : t.amount;
@@ -184,7 +193,6 @@ async function main() {
       });
       imported++;
     } else if (t.type === 4) {
-      const toAcct = acctMap.get(t.related_account_id);
       if (!toAcct) throw new Error(`Missing related account ${t.related_account_id} for tx ${t.transaction_id}`);
       const toAcctId = `ezbk-acc-${t.related_account_id}`;
       let toFxRate: number | undefined;
@@ -192,7 +200,8 @@ async function main() {
         if (toAcct.currency === acct.currency) {
           toFxRate = fxRate;
         } else if (t.related_account_amount > 0) {
-          toFxRate = (t.amount * fxRate) / t.related_account_amount;
+          const baseMinor = convert(t.amount, acct.currency, fxRate, true);
+          toFxRate = impliedRate(baseMinor, t.related_account_amount, toAcct.currency);
         } else {
           toFxRate = (await resolveRate(dst, toAcct.currency, date)).rate;
         }

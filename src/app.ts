@@ -8,18 +8,26 @@ import { z } from "zod";
 import { signSession, timingSafeMatch, verifySession } from "./auth";
 import type { DB } from "./db";
 import { accounts, journalEntries, postings, subtypes } from "./db/schema";
-import { runMonthlyDepreciation } from "./engine/depreciation";
+import { processDepreciation } from "./engine/depreciation";
 import { DomainError, getAccount, NotFound, requireThat } from "./engine/domain";
-import { postIntent, settleEntry } from "./engine/intents";
+import { postIntent, setEntryBudgetExclusion, settleEntry, type Intent } from "./engine/intents";
 import { deleteJournalEntry, replaceJournalEntry } from "./engine/ledger";
-import { getAccrualReport, getBalanceSheet, getCashflowReport } from "./engine/reports";
+import { getAccrualReport, getBalanceSheet, getCashflowReport, getPeriodReport } from "./engine/reports";
 import { liquidTypes, roots, seedDefaultAccounts } from "./engine/seed";
 
-import { FxUnavailable, prepareIntent, resolveRate } from "./engine/fx";
-import { intentSchema, date, month, id, name, disposal, range } from "./inputs";
+import { cacheTable, FxUnavailable, prepareIntent, resolveRate } from "./engine/fx";
+import { isValidCurrency } from "./shared/money";
+import { intentSchema, date, month, id, name, disposal, range, entryFilters, entryLimit, entryOffset } from "./inputs";
 import { listAccounts, listEntries, listAssets, bootstrap, exportLedger } from "./queries";
+import { confirmThresholdMinor, postGuarded } from "./guard";
 import { handleMcp } from "./mcp";
 
+const queryInteger = z.string().regex(/^\d+$/).transform(Number);
+const entriesQuery = z.strictObject({
+  ...entryFilters,
+  limit: queryInteger.pipe(entryLimit).optional(),
+  offset: queryInteger.pipe(entryOffset).optional(),
+});
 const reversal = z.strictObject({ reverseDisposal: z.enum(["true", "false"]).optional() });
 async function body(c: Context) {
   requireThat(c.req.header("Content-Type")?.split(";")[0].trim().toLowerCase() === "application/json", "Expected application/json");
@@ -30,6 +38,7 @@ async function body(c: Context) {
   }
 }
 export function createApp(db: DB, options: { authToken?: string } = {}) {
+  const thresholdMinor = confirmThresholdMinor();
   const app = new Hono();
   const authToken = options.authToken?.trim() || undefined;
   const isHttps = (c: Context) =>
@@ -83,7 +92,7 @@ export function createApp(db: DB, options: { authToken?: string } = {}) {
   });
   app.get("/api/accounts", c => c.json(listAccounts(db)));
   app.post("/api/accounts", async c => {
-    const currencyCode = z.string().regex(/^[A-Z]{3}$/);
+    const currencyCode = z.string().regex(/^[A-Z]{3}$/).refine(isValidCurrency, "Invalid ISO-4217 currency code");
     const common = { name, subtype: z.enum(subtypes), parentId: id.optional(), includeInLiquid: z.boolean().optional() };
     const input = z.union([
       z.strictObject({ ...common, cardTemplate: z.literal("SINGLE").optional(), currency: currencyCode }),
@@ -118,12 +127,27 @@ export function createApp(db: DB, options: { authToken?: string } = {}) {
   app.patch("/api/accounts/:id", async c => {
     const input = z.strictObject({
       name: name.optional(),
+      parentId: id.nullable().optional(),
       cardTemplate: z.enum(["SINGLE", "GLOBAL_CNY"]).optional(),
       fxMarkupBps: z.int().nonnegative().optional(),
+      includeInLiquid: z.boolean().optional(),
       isArchived: z.boolean().optional(),
     }).parse(await body(c));
     const account = getAccount(db, c.req.param("id"));
     requireThat(Object.keys(input).length > 0, "Provide at least one account field");
+    if (input.parentId !== undefined && input.parentId !== null) {
+      requireThat(input.parentId !== account.id, "An account cannot be its own parent");
+      const parent = getAccount(db, input.parentId);
+      requireThat(
+        parent.rootType === account.rootType && !parent.isArchived && !["FIXED_ORIG", "FIXED_DEPR"].includes(parent.subtype),
+        "Invalid parent account",
+      );
+      requireThat(parent.parentId !== account.id, "Parent relationship cannot form a cycle");
+    }
+    if (input.includeInLiquid !== undefined) {
+      requireThat(liquidTypes.includes(account.subtype) || !input.includeInLiquid,
+        "Only cash, bank and credit accounts can be liquid");
+    }
     if (input.isArchived !== undefined) {
       requireThat(!["OPENING_EQUITY", "DEPRECIATION_EXP", "DISPOSAL_PNL", "UNREALIZED_PNL", "FIXED_ORIG", "FIXED_DEPR"].includes(account.subtype),
         "The ledger manages archive status for system and fixed-asset accounts");
@@ -138,19 +162,47 @@ export function createApp(db: DB, options: { authToken?: string } = {}) {
     const updated = db.update(accounts).set(input).where(eq(accounts.id, account.id)).returning().get();
     return c.json(updated);
   });
+  app.delete("/api/accounts/:id", c => {
+    const account = getAccount(db, c.req.param("id"));
+    requireThat(
+      !["OPENING_EQUITY", "DEPRECIATION_EXP", "DISPOSAL_PNL", "UNREALIZED_PNL", "FIXED_ORIG", "FIXED_DEPR"].includes(account.subtype),
+      "System and fixed-asset accounts cannot be deleted",
+    );
+    const hasPostings = Boolean(db.select({ id: postings.id }).from(postings).where(eq(postings.accountId, account.id)).limit(1).get());
+    requireThat(!hasPostings, "Account has ledger entries; archive it instead");
+    const hasChildren = Boolean(db.select({ id: accounts.id }).from(accounts).where(eq(accounts.parentId, account.id)).limit(1).get());
+    requireThat(!hasChildren, "Account has child accounts; reassign or remove them first");
+    db.delete(accounts).where(eq(accounts.id, account.id)).run();
+    return c.body(null, 204);
+  });
   app.post("/api/seed", c => { seedDefaultAccounts(db); return c.json(listAccounts(db)); });
   app.get("/api/fx/rate", async c => {
     const input = z.strictObject({ currency: z.string().regex(/^[A-Z]{3}$/), date }).parse(c.req.query());
     return c.json(await resolveRate(db, input.currency, input.date));
   });
-  app.post("/api/intents", async c => {
-    const intent = intentSchema.parse(await body(c));
-    await prepareIntent(db, intent);
-    return c.json(postIntent(db, intent), 201);
+  // A failed post or replacement must roll back its staged FX table, too.
+  async function writeIntent(intent: Intent, id?: string, reverseDisposal = false) {
+    const { table } = await prepareIntent(db, intent);
+    return db.transaction(tx => {
+      if (table) cacheTable(tx, table);
+      if (id === undefined) return postIntent(tx, intent);
+      return replaceJournalEntry(tx, id, (inner, previous) => {
+        if (previous.settlementStatus === "SETTLED" && previous.spentCurrency && "paymentAccountId" in intent &&
+            intent.spentCurrency && intent.spentCurrency !== "CNY") {
+          requireThat(intent.actualBaseAmountMinor !== undefined, "Include the actual CNY amount when editing a settled purchase");
+        }
+        return postIntent(inner, intent, id);
+      }, reverseDisposal);
+    }, { behavior: "immediate" });
+  }
+  app.post("/api/intents", async c => c.json(await writeIntent(intentSchema.parse(await body(c))), 201));
+  app.post("/api/intents/guarded", async c => {
+    const outcome = await postGuarded(db, await body(c), thresholdMinor);
+    return c.json(outcome, outcome.posted ? 201 : 200);
   });
   app.get("/api/export", c => c.json(exportLedger(db)));
   app.get("/api/entries", c => {
-    const opts = z.strictObject({ accountId: id.optional() }).parse(c.req.query());
+    const opts = entriesQuery.parse(c.req.query());
     return c.json(listEntries(db, opts));
   });
   app.get("/api/entries/:id", c => {
@@ -166,20 +218,17 @@ export function createApp(db: DB, options: { authToken?: string } = {}) {
     const { actualBaseAmountMinor } = z.strictObject({ actualBaseAmountMinor: z.int().positive() }).parse(await body(c));
     return c.json(settleEntry(db, c.req.param("id"), actualBaseAmountMinor));
   });
+  app.patch("/api/entries/:id/budget", async c => {
+    const { excludeFromBudget } = z.strictObject({ excludeFromBudget: z.boolean() }).parse(await body(c));
+    return c.json(setEntryBudgetExclusion(db, c.req.param("id"), excludeFromBudget));
+  });
   app.delete("/api/entries/:id", c => {
     deleteJournalEntry(db, c.req.param("id"), reversal.parse(c.req.query()).reverseDisposal === "true");
     return c.body(null, 204);
   });
   app.put("/api/entries/:id", async c => {
     const intent = intentSchema.parse(await body(c)), id = c.req.param("id");
-    await prepareIntent(db, intent);
-    return c.json(replaceJournalEntry(db, id, (tx, previous) => {
-      if (previous.settlementStatus === "SETTLED" && previous.spentCurrency && "paymentAccountId" in intent &&
-          intent.spentCurrency && intent.spentCurrency !== "CNY") {
-        requireThat(intent.actualBaseAmountMinor !== undefined, "Include the actual CNY amount when editing a settled purchase");
-      }
-      return postIntent(tx, intent, id);
-    }, reversal.parse(c.req.query()).reverseDisposal === "true"));
+    return c.json(await writeIntent(intent, id, reversal.parse(c.req.query()).reverseDisposal === "true"));
   });
   app.get("/api/assets", c => {
     const { asOfDate } = z.strictObject({ asOfDate: date.optional() }).parse(c.req.query());
@@ -187,12 +236,11 @@ export function createApp(db: DB, options: { authToken?: string } = {}) {
   });
   app.post("/api/assets/:id/dispose", async c => {
     const intent = { ...z.strictObject(disposal).parse(await body(c)), type: "ASSET_DISPOSE" as const, assetId: c.req.param("id") };
-    await prepareIntent(db, intent);
-    return c.json(postIntent(db, intent), 201);
+    return c.json(await writeIntent(intent), 201);
   });
   app.post("/api/assets/run-depreciation", async c => {
-    const { yearMonth } = z.strictObject({ yearMonth: month }).parse(await body(c));
-    return c.json({ entriesPosted: runMonthlyDepreciation(db, yearMonth) });
+    const { yearMonth, dryRun } = z.strictObject({ yearMonth: month, dryRun: z.boolean().optional() }).parse(await body(c));
+    return c.json(processDepreciation(db, yearMonth, dryRun));
   });
   app.get("/api/reports/cashflow", c => {
     const { fromDate, toDate } = range.parse(c.req.query());
@@ -206,7 +254,11 @@ export function createApp(db: DB, options: { authToken?: string } = {}) {
     const { asOfDate } = z.strictObject({ asOfDate: date }).parse(c.req.query());
     return c.json(getBalanceSheet(db, asOfDate));
   });
-  app.all("/mcp", c => handleMcp(db, c.req.raw));
+  app.get("/api/reports/period", c => {
+    const { fromDate, toDate } = range.parse(c.req.query());
+    return c.json(getPeriodReport(db, fromDate, toDate));
+  });
+  app.all("/mcp", c => handleMcp(db, c.req.raw, thresholdMinor));
   app.all("/api/*", c => c.json({ error: "API route not found" }, 404));
   app.all("/mcp/*", c => c.notFound());
   const root = resolve(import.meta.dir, "../web/dist");

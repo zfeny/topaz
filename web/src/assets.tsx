@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Box, CalendarCheck, LineChart, Plus } from "lucide-react";
 import { useI18n, type Notice } from "./i18n";
-import { api, type Account, type ValuedAsset } from "./data";
+import { api, currentMonth, isFutureMonth, shiftMonth, today, type Account, type ValuedAsset } from "./data";
 import { EntryForm } from "./entry";
 import { Alert, Modal } from "./ui";
 
@@ -77,13 +77,15 @@ function AssetDetailModal({
   const innerH = h - padY * 2;
   const toX = (i: number) => padX + (i / Math.max(1, points.length - 1)) * innerW;
   const toY = (val: number) => padY + (1 - val / maxVal) * innerH;
-  const linePath = points.map((p, i) => `${i === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(p.y).toFixed(1)}`).join(" ");
+  const linePath = points
+    .map((p, i) => `${i === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(p.y).toFixed(1)}`)
+    .join(" ");
   const areaPath = `${linePath} L${toX(points.length - 1).toFixed(1)},${(h - padY).toFixed(1)} L${toX(0).toFixed(1)},${(h - padY).toFixed(1)} Z`;
   const currentIndex = points.findIndex((p) => p.ym === currentMonth);
   const activePoint = currentIndex >= 0 ? points[currentIndex] : undefined;
 
   return (
-    <Modal title={asset.name} close={close}>
+    <Modal title={asset.name} close={close} size="wide">
       <div className="asset-detail-body">
         <div className="asset-detail-summary">
           <div>
@@ -107,7 +109,8 @@ function AssetDetailModal({
           <div className="asset-curve-meta">
             <span>{t("Purchased {value}", date(asset.purchaseDate))}</span>
             <span>
-              {t(asset.deprMethod === "SYD" ? "Sum-of-years’ digits (SYD)" : "Straight-line")} · {asset.usefulLifeMonths}m
+              {t(asset.deprMethod === "SYD" ? "Sum-of-years’ digits (SYD)" : "Straight-line")} ·{" "}
+              {asset.usefulLifeMonths}m
             </span>
           </div>
           <svg viewBox={`0 0 ${w} ${h}`} className="asset-curve-svg" role="img" aria-label={t("Value schedule")}>
@@ -195,11 +198,13 @@ export function Assets({
     <>
       <div className="asset-controls">
         <span className="sub">{t("Valuation as of {value}", date(asOf))}</span>
-        <RunDepreciation month={month} done={done} />
-        <button className="primary" onClick={add}>
-          <Plus size={16} />
-          {t("Buy asset")}
-        </button>
+        <div className="asset-controls-actions">
+          <RunDepreciation month={month} done={done} />
+          <button type="button" className="primary asset-buy-btn" onClick={add}>
+            <Plus size={16} />
+            {t("Buy asset")}
+          </button>
+        </div>
       </div>
       {assets.length ? (
         <div className="asset-grid">
@@ -215,14 +220,14 @@ export function Assets({
               <section className="panel asset" key={asset.id}>
                 <div className="section-heading">
                   <span className="chip-icon sand">
-                    <Box size={20} />
+                    <Box size={19} />
                   </span>
-                  <span className="status">
-                    {t(sold ? "Sold" : asset.status === "IDLE" ? "Idle" : "Active")}
-                  </span>
+                  <span className="status">{t(sold ? "Sold" : asset.status === "IDLE" ? "Idle" : "Active")}</span>
                 </div>
                 <h2>
-                  <button type="button" className="asset-title-btn" onClick={() => setDetail(asset)}>{asset.name}</button>
+                  <button type="button" className="asset-title-btn" onClick={() => setDetail(asset)}>
+                    {asset.name}
+                  </button>
                 </h2>
                 <span className="sub">{t("Purchased {value}", date(asset.purchaseDate))}</span>
                 <dl>
@@ -244,21 +249,19 @@ export function Assets({
                   </div>
                 </dl>
                 <div className="bar-labels">
-                  <span>
-                    {t(asset.deprMethod === "SYD" ? "Sum-of-years’ digits (SYD)" : "Straight-line")}
-                  </span>
+                  <span>{t(asset.deprMethod === "SYD" ? "Sum-of-years’ digits (SYD)" : "Straight-line")}</span>
                   <b>{percent}%</b>
                 </div>
                 <div className="bar light">
                   <span style={{ width: percent + "%" }} />
                 </div>
                 <div className="asset-card-actions">
-                  <button className="secondary" onClick={() => setDetail(asset)}>
+                  <button type="button" className="secondary" onClick={() => setDetail(asset)}>
                     <LineChart size={15} />
                     {t("Value schedule")}
                   </button>
                   {asset.status !== "DISPOSED" && (
-                    <button className="secondary" onClick={() => setSell(asset)}>
+                    <button type="button" className="secondary" onClick={() => setSell(asset)}>
                       {t("Dispose / Sell")}
                     </button>
                   )}
@@ -274,11 +277,15 @@ export function Assets({
           </span>
           <strong>{t("No fixed assets yet")}</strong>
           <p>{t("Add a purchase to see its value and daily cost.")}</p>
+          <button type="button" className="primary" onClick={add}>
+            <Plus size={15} />
+            {t("Buy asset")}
+          </button>
         </div>
       )}
       {detail && <AssetDetailModal asset={detail} asOf={asOf} close={() => setDetail(undefined)} />}
       {sell && (
-        <Modal title={t("Sell {value}", sell.name)} close={() => setSell(undefined)}>
+        <Modal title={t("Sell {value}", sell.name)} close={() => setSell(undefined)} preventBackdropClose>
           <EntryForm
             action="ASSET_DISPOSE"
             asset={sell}
@@ -294,16 +301,30 @@ export function Assets({
   );
 }
 
+function latestCompletedMonth(): string {
+  const cur = currentMonth();
+  const now = today();
+  const [y, m] = cur.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const monthEndDate = `${cur}-${String(lastDay).padStart(2, "0")}`;
+  return now >= monthEndDate ? cur : shiftMonth(cur, -1);
+}
+
 export function RunDepreciation({ month, done }: { month: string; done: (message: Notice) => void }) {
   const { t } = useI18n();
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const future = isFutureMonth(month);
+  const maxMonth = latestCompletedMonth();
+  const targetMonth = month <= maxMonth ? month : maxMonth;
+  const cappedToPrev = !future && month > maxMonth;
   async function run() {
+    if (future) return;
     setBusy(true);
     setError("");
     try {
       const { entriesPosted } = await api<{ entriesPosted: number }>("assets/run-depreciation", {
-        yearMonth: month,
+        yearMonth: targetMonth,
       });
       done({ entriesPosted });
     } catch (err) {
@@ -314,9 +335,25 @@ export function RunDepreciation({ month, done }: { month: string; done: (message
   }
   return (
     <div className="run-depreciation">
-      <button className="secondary" disabled={busy} onClick={run}>
-        <CalendarCheck size={16} />
-        {t(busy ? "Posting…" : "Run monthly depreciation")}
+      <button
+        type="button"
+        className="secondary"
+        disabled={busy || future}
+        title={
+          future
+            ? t("Cannot post depreciation for a future month")
+            : cappedToPrev
+              ? t("Posts completed months through {value}", targetMonth)
+              : undefined
+        }
+        onClick={run}
+      >
+        <CalendarCheck size={15} />
+        {busy
+          ? t("Posting…")
+          : cappedToPrev
+            ? t("Run depreciation (through {value})", targetMonth)
+            : t("Run monthly depreciation")}
       </button>
       {error && <Alert>{error}</Alert>}
     </div>

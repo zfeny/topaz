@@ -1,8 +1,8 @@
 import { eq, ne } from "drizzle-orm";
 import type { DB } from "../db";
 import { fixedAssets, type Asset } from "../db/schema";
-import { exact, integer, monthEnd, monthNumber, monthText, requireThat, validDate } from "./domain";
-import { cny, postJournalEntry } from "./ledger";
+import { exact, getAsset, integer, ledgerDate, monthEnd, monthNumber, monthText, requireThat, validDate } from "./domain";
+import { cny, postJournalEntry, type Entry } from "./ledger";
 
 export type Terms = Pick<Asset, "purchaseDate" | "purchasePriceMinor" | "salvageValueMinor" | "usefulLifeMonths" | "deprMethod">;
 export function checkTerms(asset: Terms) {
@@ -33,8 +33,8 @@ export function monthlyCharge(asset: Terms, k: number) {
   }
   return exact(regularCharge(asset, k));
 }
-// Caller holds the write transaction. A mid-month disposal dates its final charge on the disposal date.
-export function settleAsset(db: DB, asset: Asset, endDate: string) {
+// A mid-month disposal dates its final charge on the disposal date.
+function* charges(asset: Asset, endDate: string): Generator<Entry> {
   const first = monthNumber(asset.purchaseDate.slice(0, 7));
   const start = asset.lastDeprMonth ? monthNumber(asset.lastDeprMonth) + 1 : first;
   const end = Math.min(monthNumber(endDate.slice(0, 7)), first + asset.usefulLifeMonths - 1);
@@ -42,21 +42,53 @@ export function settleAsset(db: DB, asset: Asset, endDate: string) {
     const month = monthText(m);
     const amount = monthlyCharge(asset, m - first + 1);
     const date = monthEnd(month);
-    postJournalEntry(db, { entryDate: date > endDate ? endDate : date, description: asset.name + " depreciation",
+    yield { entryDate: date > endDate ? endDate : date, description: asset.name + " depreciation",
       intentType: "DEPRECIATION", cashflowType: "NON_CASH", sourceIntentJson: JSON.stringify({ assetId: asset.id, month }),
-      postings: [cny("depreciation-exp", amount), cny(asset.deprAccountId, -amount)] });
+      postings: [cny("depreciation-exp", amount), cny(asset.deprAccountId, -amount)] };
   }
-  if (end < start) return 0;
-  db.update(fixedAssets).set({ lastDeprMonth: monthText(end) }).where(eq(fixedAssets.id, asset.id)).run();
-  return end - start + 1;
+}
+
+// Only use a schedule read under the same write transaction as its charges.
+function applyCharges(db: DB, asset: Asset, endDate: string) {
+  let count = 0;
+  let lastDeprMonth = asset.lastDeprMonth;
+  for (const entry of charges(asset, endDate)) {
+    postJournalEntry(db, entry);
+    lastDeprMonth = entry.entryDate.slice(0, 7);
+    count++;
+  }
+  if (count) db.update(fixedAssets).set({ lastDeprMonth }).where(eq(fixedAssets.id, asset.id)).run();
+  return count;
+}
+export function settleAsset(db: DB, asset: Asset, endDate: string) {
+  return db.transaction(tx => {
+    const current = getAsset(tx, asset.id);
+    requireThat(current.status !== "DISPOSED" && validDate(endDate) >= current.purchaseDate, "Invalid asset settlement");
+    return applyCharges(tx, current, endDate);
+  }, { behavior: "immediate" });
+}
+function monthlySchedule(db: DB, yearMonth: string) {
+  const end = monthEnd(yearMonth);
+  const today = ledgerDate();
+  requireThat(yearMonth <= today.slice(0, 7), "Cannot post depreciation for a future month");
+  requireThat(end <= today, "Cannot post depreciation before month end");
+  const assets = db.select().from(fixedAssets).where(ne(fixedAssets.status, "DISPOSED")).all();
+  return { assets, end };
+}
+export function previewMonthlyDepreciation(db: DB, yearMonth: string) {
+  const { assets, end } = monthlySchedule(db, yearMonth);
+  return assets.flatMap(asset => [...charges(asset, end)]);
 }
 export function runMonthlyDepreciation(db: DB, yearMonth: string) {
-  const end = monthEnd(yearMonth);
-  requireThat(yearMonth <= new Date().toISOString().slice(0, 7), "Cannot post depreciation for a future month");
   return db.transaction(tx => {
-    const assets = tx.select().from(fixedAssets).where(ne(fixedAssets.status, "DISPOSED")).all();
-    return assets.reduce((count, asset) => count + settleAsset(tx, asset, end), 0);
+    const { assets, end } = monthlySchedule(tx, yearMonth);
+    return assets.reduce((count, asset) => count + applyCharges(tx, asset, end), 0);
   }, { behavior: "immediate" });
+}
+export function processDepreciation(db: DB, yearMonth: string, dryRun = false) {
+  return dryRun
+    ? { dryRun: true, entriesPosted: 0, entries: previewMonthlyDepreciation(db, yearMonth) }
+    : { entriesPosted: runMonthlyDepreciation(db, yearMonth) };
 }
 // postingsSum is the signed balance of the contra-asset account through asOfDate.
 export function previewAssetValuation(asset: Asset, postingsSum: number, asOfDate: string) {

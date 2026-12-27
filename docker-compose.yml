@@ -1,0 +1,18 @@
+services:
+  topaz:
+    build: .
+    ports:
+      - "127.0.0.1:10412:10412"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=10412
+      - TOPAZ_DB=/data/topaz.sqlite
+      # Set your own fixed token or leave unset to auto-generate /data/topaz.sqlite.auth-token
+      # - TOPAZ_AUTH_TOKEN=change-me
+      # - TOPAZ_TZ_OFFSET_HOURS=8
+    volumes:
+      - topaz-data:/data
+    restart: unless-stopped
+
+volumes:
+  topaz-data:

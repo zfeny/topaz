@@ -1,3 +1,13 @@
+export const methods = ["STRAIGHT_LINE", "SYD"] as const;
+const SUPPORTED_CURRENCIES: ReadonlySet<string> = new Set(
+  typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("currency") : [],
+);
+export function isValidCurrency(code: string): boolean {
+  if (!/^[A-Z]{3}$/.test(code)) return false;
+  if (SUPPORTED_CURRENCIES.size > 0) return SUPPORTED_CURRENCIES.has(code);
+  return true;
+}
+
 export class DomainError extends Error {}
 export function requireThat(condition: unknown, message: string): asserts condition {
   if (!condition) throw new DomainError(message);
@@ -13,7 +23,12 @@ export function fraction(currency: string) {
 // Interpret the quoted decimal rate exactly, including currency-specific minor-unit scales.
 export function convert(amount: number, currency: string, rate: number, toBase: boolean, markupBps = 0) {
   integer(amount);
-  if (currency === "CNY") return amount;
+  requireThat(Number.isFinite(rate) && rate > 0, "Invalid FX rate");
+  requireThat(integer(markupBps) >= 0, "Invalid FX markup");
+  if (currency === "CNY") {
+    requireThat(rate === 1, "CNY base rate must be one");
+    return amount;
+  }
   const digits = fraction(currency);
   const [mantissa, exponent = "0"] = rate.toString().split("e");
   const [whole, decimal = ""] = mantissa.split(".");
@@ -26,5 +41,6 @@ export function convert(amount: number, currency: string, rate: number, toBase: 
   }
   if (!toBase) [numerator, denominator] = [denominator, numerator];
   const rounded = (BigInt(Math.abs(amount)) * numerator * 2n + denominator) / (2n * denominator);
+  requireThat(amount === 0 || rounded > 0n, "FX conversion rounds to zero");
   return exact(amount < 0 ? -rounded : rounded);
 }

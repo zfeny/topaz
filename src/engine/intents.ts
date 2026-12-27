@@ -4,7 +4,7 @@ import type { DB } from "../db";
 import { accounts, fixedAssets, journalEntries, postings, type Account, type Asset } from "../db/schema";
 import { accumulatedThrough, checkTerms, monthlyCharge, settleAsset, type Terms } from "./depreciation";
 import { NotFound, getAccount, getAsset, integer, monthNumber, requireThat, validDate } from "./domain";
-import { balance, cny, guardRevaluation, postJournalEntry, type Entry, type Line } from "./ledger";
+import { balance, cny, guardRevaluation, origBalance, postJournalEntry, type Entry, type Line } from "./ledger";
 import { cachedRate } from "./fx";
 import { liquidTypes } from "./seed";
 
@@ -13,7 +13,7 @@ type Money = { amountMinor: number; fxRate?: number };
 type Spend = { actualBaseAmountMinor?: number; amountMinor?: number; fxRate?: number; spentCurrency?: string; spentAmountMinor?: number };
 type AssetInput = Pick<Terms, "deprMethod" | "usefulLifeMonths" | "salvageValueMinor"> & { name: string };
 export type Intent = Meta & (
-  | ({ type: "EXPENSE"; paymentAccountId: string; expenseAccountId: string } & Spend)
+  | ({ type: "EXPENSE"; paymentAccountId: string; expenseAccountId: string; excludeFromBudget?: boolean } & Spend)
   | ({ type: "INCOME"; receiptAccountId: string; incomeAccountId: string } & Money)
   | ({ type: "TRANSFER"; fromAccountId: string; toAccountId: string; toFxRate?: number } & Money)
   | ({ type: "ASSET_BUY"; paymentAccountId: string; asset: AssetInput } & Spend)
@@ -57,7 +57,9 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
   return db.transaction(tx => {
     const foreignSpend = "paymentAccountId" in intent && intent.spentCurrency !== undefined && intent.spentCurrency !== "CNY";
     const post = (flow: Entry["cashflowType"], lines: Line[], asset?: Asset) => {
+      const excludeFromBudget = intent.type === "EXPENSE" ? Boolean(intent.excludeFromBudget) : false;
       const entry = postJournalEntry(tx, { id: entryId, entryDate: date, description: intent.description, intentType: intent.type,
+        excludeFromBudget,
         ...(foreignSpend && {
           settlementStatus: intent.actualBaseAmountMinor === undefined ? "ESTIMATED" : "SETTLED",
           spentCurrency: intent.spentCurrency, spentAmountMinor: intent.spentAmountMinor,
@@ -80,14 +82,15 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
       requireThat(acct.currency === "CNY" &&
         spend.spentCurrency && /^[A-Z]{3}$/.test(spend.spentCurrency) &&
         spend.spentAmountMinor !== undefined && integer(spend.spentAmountMinor) > 0, "Foreign spend requires a CNY payment account, currency and positive amount");
-      requireThat(spend.fxRate === undefined, "Foreign card estimates use the cached feed rate");
+      requireThat(spend.amountMinor === undefined && spend.fxRate === undefined, "Ambiguous card spend");
       if (spend.spentCurrency === "CNY") return cny(acct.id, -spend.spentAmountMinor);
       if (spend.actualBaseAmountMinor !== undefined) return cny(acct.id, -spend.actualBaseAmountMinor);
       const rate = rateFor(tx, spend.spentCurrency, date);
       const estimate = convert(spend.spentAmountMinor, spend.spentCurrency, rate, true, acct.fxMarkupBps);
-      requireThat(estimate > 0, "Card estimate rounds to zero CNY");
       return cny(acct.id, -estimate);
     }
+    if ("paymentAccountId" in intent && intent.actualBaseAmountMinor !== undefined)
+      requireThat(foreignSpend && integer(intent.actualBaseAmountMinor) > 0, "Actual CNY amount must be positive and for foreign spending");
     if ("amountMinor" in intent && intent.amountMinor !== undefined && intent.type !== "OPENING") requireThat(integer(intent.amountMinor) > 0, "Amount must be positive");
     switch (intent.type) {
       case "EXPENSE": {
@@ -133,12 +136,18 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
       case "INVEST_REVALUE": {
         requireThat(integer(intent.targetMarketValueMinor) >= 0, "Negative target value");
         const inv = account(intent.accountId, ["INVESTMENT"]);
-        const delta = integer(intent.targetMarketValueMinor - balance(tx, inv.id, date));
-        return post("NON_CASH", [leg(inv, delta, intent.fxRate, false), cny("unrealized-pnl", -delta)]);
+        const fxRate = rateFor(tx, inv.currency, date, intent.fxRate);
+        const targetBase = convert(intent.targetMarketValueMinor, inv.currency, fxRate, true);
+        const origDelta = integer(intent.targetMarketValueMinor - origBalance(tx, inv.id, date));
+        const baseDelta = integer(targetBase - balance(tx, inv.id, date));
+        return post("NON_CASH", [
+          { accountId: inv.id, origCurrency: inv.currency, fxRate, origAmount: origDelta, baseAmount: baseDelta },
+          cny("unrealized-pnl", -baseDelta),
+        ]);
       }
       case "OPENING": {
         if (intent.kind === "ACCOUNT") {
-          requireThat(intent.amountMinor !== 0, "Opening balance must be nonzero.");
+          requireThat(integer(intent.amountMinor) !== 0, "Opening balance must be nonzero.");
           const acct = account(intent.accountId);
           const line = leg(acct, acct.rootType === "LIABILITY" ? -intent.amountMinor : intent.amountMinor, intent.fxRate);
           return post("NON_CASH", [line, cny("opening-equity", -line.baseAmount)]);
@@ -160,14 +169,15 @@ export function settleEntry(db: DB, id: string, actual: number) {
   return db.transaction(tx => {
     const entry = tx.select().from(journalEntries).where(eq(journalEntries.id, id)).get();
     if (!entry) throw new NotFound("Entry does not exist");
-    requireThat(entry.settlementStatus === "ESTIMATED" && entry.spentCurrency && entry.spentAmountMinor,
+    requireThat(entry.settlementStatus === "ESTIMATED" && entry.spentCurrency && entry.spentCurrency !== "CNY" &&
+      entry.spentAmountMinor && integer(entry.spentAmountMinor) > 0 && ["EXPENSE", "ASSET_BUY"].includes(entry.intentType),
       "Only estimated foreign purchases can be settled");
     const legs = tx.select().from(postings).where(eq(postings.entryId, id)).all();
     const debit = legs.find(p => p.baseAmount > 0);
     requireThat(legs.length === 2 && debit && legs.every(p => p.origCurrency === "CNY") &&
       legs[0].baseAmount === -legs[1].baseAmount, "Settlement requires two balanced CNY postings");
     for (const leg of legs) {
-      if (getAccount(tx, leg.accountId).subtype === "INVESTMENT") guardRevaluation(tx, leg.accountId, entry.entryDate, id);
+      if (getAccount(tx, leg.accountId).subtype === "INVESTMENT") guardRevaluation(tx, leg.accountId, entry);
     }
     if (entry.intentType === "ASSET_BUY") {
       const asset = tx.select().from(fixedAssets).where(eq(fixedAssets.origAccountId, debit.accountId)).get();
@@ -179,6 +189,10 @@ export function settleEntry(db: DB, id: string, actual: number) {
         .innerJoin(postings, eq(postings.entryId, journalEntries.id)).where(and(
           eq(postings.accountId, asset.deprAccountId), eq(journalEntries.intentType, "DEPRECIATION"))).all();
       for (const charge of charges) {
+        const pair = tx.select().from(postings).where(eq(postings.entryId, charge.id)).all();
+        requireThat(pair.length === 2 && pair.some(p => p.accountId === "depreciation-exp") &&
+          pair.every(p => p.origCurrency === "CNY" && p.origAmount === p.baseAmount && p.fxRate === 1) &&
+          pair[0].baseAmount === -pair[1].baseAmount, "Invalid depreciation posting pair");
         const k = monthNumber(charge.date.slice(0, 7)) - monthNumber(asset.purchaseDate.slice(0, 7)) + 1;
         const amount = monthlyCharge(terms, k);
         for (const [account, value] of [[asset.deprAccountId, -amount], ["depreciation-exp", amount]] as const)
@@ -192,5 +206,27 @@ export function settleEntry(db: DB, id: string, actual: number) {
     }
     const sourceIntentJson = JSON.stringify({ ...JSON.parse(entry.sourceIntentJson), actualBaseAmountMinor: actual });
     return tx.update(journalEntries).set({ settlementStatus: "SETTLED", sourceIntentJson }).where(eq(journalEntries.id, id)).returning().get();
+  }, { behavior: "immediate" });
+}
+
+export function setEntryBudgetExclusion(db: DB, id: string, excludeFromBudget: boolean) {
+  return db.transaction(tx => {
+    const entry = tx.select().from(journalEntries).where(eq(journalEntries.id, id)).get();
+    if (!entry) throw new NotFound("Entry does not exist");
+    requireThat(entry.intentType === "EXPENSE", "Only expense entries can be excluded from daily budget");
+    let sourceIntentJson = entry.sourceIntentJson;
+    if (sourceIntentJson) {
+      try {
+        const parsed = JSON.parse(sourceIntentJson);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          if (excludeFromBudget) parsed.excludeFromBudget = true;
+          else delete parsed.excludeFromBudget;
+          sourceIntentJson = JSON.stringify(parsed);
+        }
+      } catch {
+        // Keep legacy/unparseable sourceIntentJson intact while updating the flag.
+      }
+    }
+    return tx.update(journalEntries).set({ excludeFromBudget, sourceIntentJson }).where(eq(journalEntries.id, id)).returning().get();
   }, { behavior: "immediate" });
 }

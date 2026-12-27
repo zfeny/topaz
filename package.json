@@ -1,9 +1,12 @@
 {
   "name": "topaz",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "private": true,
   "type": "module",
+  "bin": {
+    "topaz": "bin/topaz"
+  },
   "scripts": {
     "start": "bun src/index.ts",
     "test": "bun test",

@@ -1,16 +1,18 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { api } from "../web/src/data";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { api, entryTotalMinor, type Bootstrap } from "../web/src/data";
+import { pendingDepreciation } from "../web/src/statistics";
 import { transactionsCsv } from "../web/src/settings";
 import { eq } from "drizzle-orm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createApp } from "../src/app";
 import { resolveAuthToken } from "../src/auth";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/db";
 import { accounts, exchangeRates, fixedAssets, journalEntries, postings } from "../src/db/schema";
+import { ledgerDate } from "../src/engine/domain";
 import { seedDefaultAccounts } from "../src/engine/seed";
 import { cny, postJournalEntry } from "../src/engine/ledger";
 
@@ -50,9 +52,10 @@ describe("dated FX integration", () => {
       const rates = { USD: 1/7.125, THB: 5, JPY: 20 };
       if (url.href === (process.env.FX_FEED_URL ?? "https://open.er-api.com/v6/latest/CNY"))
         return Response.json({ result: "success", base_code: "CNY", rates: { CNY: 1, USD: 0.125 } });
-      if (url.origin !== "https://api.frankfurter.dev" || !["/v1/" + date, "/v1/2026-05-09"].includes(url.pathname) ||
+      if (url.origin !== "https://api.frankfurter.dev" || !["/v1/" + date, "/v1/2026-05-09", "/v1/2026-04-30"].includes(url.pathname) ||
           url.search !== "?base=CNY") return new Response(null, { status: 400 });
-      return Response.json({ date: status === 409 ? "2099-01-01" : "2026-05-08", base: status === 422 ? "USD" : "CNY", rates },
+      const fixing = url.pathname === "/v1/2026-04-30" ? "2026-04-30" : "2026-05-08";
+      return Response.json({ date: status === 409 ? "2099-01-01" : fixing, base: status === 422 ? "USD" : "CNY", rates },
         { status: status === 503 ? 503 : 200 });
     }, { preconnect: fetch.preconnect }));
     restoreFetch = () => feed.mockRestore();
@@ -69,6 +72,56 @@ describe("dated FX integration", () => {
         .run();
   });
   afterEach(() => restoreFetch());
+  test("the first hours of May in UTC+7 use the local FX cutoff and only allow completed-month depreciation", async () => {
+    const prior = process.env.TOPAZ_TZ_OFFSET_HOURS;
+    setSystemTime(new Date("2026-04-29T20:00:00Z"));
+    try {
+      process.env.TOPAZ_TZ_OFFSET_HOURS = "0";
+      expect(ledgerDate()).toBe("2026-04-29");
+      expect((await post("/api/assets/run-depreciation", { yearMonth: "2026-04" })).status).toBe(400);
+      process.env.TOPAZ_TZ_OFFSET_HOURS = "7";
+      expect(ledgerDate()).toBe("2026-04-30");
+      expect((await post("/api/assets/run-depreciation", { yearMonth: "2026-04" })).status).toBe(200);
+      expect((await post("/api/assets/run-depreciation", { yearMonth: "2026-05" })).status).toBe(400);
+      setSystemTime(new Date("2026-04-30T20:00:00Z"));
+      expect(ledgerDate()).toBe("2026-05-01");
+      expect((await post("/api/assets/run-depreciation", { yearMonth: "2026-05" })).status).toBe(400);
+      const rate = async (day: string) => (await (await app.request("/api/fx/rate?currency=USD&date=" + day)).json()).rate;
+      expect(await rate("2026-05-01")).toBe(8);
+      expect(await rate("2026-04-30")).toBe(7.125);
+    } finally {
+      setSystemTime();
+      if (prior === undefined) delete process.env.TOPAZ_TZ_OFFSET_HOURS;
+      else process.env.TOPAZ_TZ_OFFSET_HOURS = prior;
+    }
+  });
+
+  test("MCP resolves uncached preview rates with SQLite writes disabled", async () => {
+    db.$client.exec("PRAGMA query_only = ON");
+    const response = await app.request("/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+        name: "topaz_post_intent", arguments: { intent: expense, dryRun: true, confirm: true },
+      } }),
+    });
+    const { result } = await response.json();
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ posted: false, estimatedBaseMinor: 720 });
+    expect(requests).toBe(1);
+    expect(db.select().from(exchangeRates).all()).toHaveLength(0);
+    expect(db.select().from(journalEntries).all()).toHaveLength(0);
+  });
+
+  test("manual FX on both transfer legs bypasses an unavailable feed", async () => {
+    status = 503;
+    const transfer = { type: "TRANSFER", fromAccountId: "usd", toAccountId: "thb",
+      entryDate: date, description: "Manual rates", amountMinor: 100, fxRate: 7, toFxRate: 0.2 };
+    expect((await post("/api/intents", transfer)).status).toBe(201);
+    expect(requests).toBe(0);
+    expect(db.select().from(postings).where(eq(postings.accountId, "thb")).get())
+      .toMatchObject({ origAmount: 3500, baseAmount: 700, fxRate: 0.2 });
+  });
+
   test("current UTC date uses the live feed and a backdated entry uses the dated fixing", async () => {
     const today = new Date().toISOString().slice(0, 10);
     expect((await (await app.request("/api/fx/rate?currency=USD&date=" + today)).json()).rate).toBe(8);
@@ -239,6 +292,14 @@ test("SDK client discovers six tools, posts an asset, values it and reads the re
     expect(asset.id).toBe(assetId);
     expect(asset.bookValueMinor).toBe(10000);
     expect(asset.valuation.dailyCost).toBe(45);
+    db.$client.exec("PRAGMA query_only = ON");
+    const plan = await call("topaz_run_depreciation", { yearMonth: "2026-05", dryRun: true });
+    expect(plan.entriesPosted).toBe(0);
+    expect(plan.entries).toHaveLength(1);
+    expect(plan.entries[0]).toMatchObject({ entryDate: "2026-05-31", intentType: "DEPRECIATION",
+      postings: [cny("depreciation-exp", 1000), cny(asset.deprAccountId, -1000)] });
+    expect(db.select().from(fixedAssets).get()!.lastDeprMonth).toBeNull();
+    db.$client.exec("PRAGMA query_only = OFF");
     expect(await call("topaz_run_depreciation", { yearMonth: "2026-05" })).toEqual({ entriesPosted: 1 });
     expect((await call("topaz_list_entries")).length).toBe(2);
     for (const [report, key, value] of [
@@ -255,6 +316,55 @@ test("SDK client discovers six tools, posts an asset, values it and reads the re
     expect((await client.callTool({ name: "topaz_post_intent", arguments: { intent: expense } })).isError).toBe(
       true,
     );
+    // dryRun previews without writing even when confirm=true
+    const preview = await call("topaz_post_intent", {
+      intent: { ...expense, paymentAccountId: "cash", amountMinor: 5000 },
+      dryRun: true,
+      confirm: true,
+    });
+    expect(preview.posted).toBe(false);
+    expect(preview.dryRun).toBe(true);
+    expect(preview.requiresConfirm).toBe(false);
+    expect(preview.estimatedBaseMinor).toBe(5000);
+    expect((await call("topaz_list_entries")).length).toBe(2);
+
+    // High-value intent requires explicit confirm=true
+    const largeIntent = { ...expense, paymentAccountId: "cash", amountMinor: 150000, description: "Laptop repair" };
+    const blocked = await call("topaz_post_intent", { intent: largeIntent });
+    expect(blocked.posted).toBe(false);
+    expect(blocked.requiresConfirm).toBe(true);
+    expect(blocked.reason).toBe("amount_threshold");
+    expect((await call("topaz_list_entries")).length).toBe(2);
+
+    const confirmed = await call("topaz_post_intent", { intent: largeIntent, confirm: true, confirmToken: blocked.confirmToken });
+    expect(confirmed.entryId).toBeTruthy();
+    expect((await call("topaz_list_entries")).length).toBe(3);
+
+    // Structural intent (OPENING) requires confirm even for small amount
+    const openingIntent = {
+      entryDate: date,
+      description: "Cash opening",
+      type: "OPENING" as const,
+      kind: "ACCOUNT" as const,
+      accountId: "cash",
+      amountMinor: 500,
+    };
+    const blockedOpening = await call("topaz_post_intent", { intent: openingIntent });
+    expect(blockedOpening.posted).toBe(false);
+    expect(blockedOpening.requiresConfirm).toBe(true);
+    expect(blockedOpening.reason).toBe("structural_intent");
+    expect((await call("topaz_list_entries")).length).toBe(3);
+    for (let i = 0; i < 50; i++) {
+      postJournalEntry(db, { entryDate: "2026-05-11", description: "Sample", intentType: "EXPENSE",
+        sourceIntentJson: "{}", cashflowType: "OPERATING", postings: [cny("cash", -1), cny("expense-01", 1)] });
+    }
+    expect(await call("topaz_list_entries")).toHaveLength(50);
+    expect(await call("topaz_list_entries", { offset: 50 })).toHaveLength(3);
+    expect(await call("topaz_list_entries", { fromDate: date, toDate: date, accountId: "cash", limit: 1 }))
+      .toMatchObject([{ entryDate: date }]);
+    expect((await client.callTool({ name: "topaz_list_entries", arguments: { limit: 201 } })).isError).toBe(true);
+    expect(await (await app.request("/api/entries")).json()).toHaveLength(53);
+    expect(await (await app.request("/api/entries?accountId=cash")).json()).toHaveLength(52);
   } finally {
     await client.close();
     http.stop(true);
@@ -353,6 +463,16 @@ test("account ledger filters and orders entries, sums repeated legs and includes
   expect(ledger[0]).toMatchObject({ accountOrigAmount: -300, accountBaseAmount: -300 });
   expect(ledger[0].postings.map((p: { accountId: string }) => p.accountId).sort()).toEqual(["cash", "cash", "expense-01", "expense-02"]);
   expect(ledger[1]).toMatchObject({ accountOrigAmount: -101, accountBaseAmount: -101 });
+  const page = async (params: string) => (await app.request("/api/entries?accountId=cash&" + params)).json();
+  expect(await page("limit=1")).toEqual([ledger[0]]);
+  expect(await page("offset=1")).toEqual([ledger[1]]);
+  expect(await page("fromDate=2026-05-12&toDate=2026-05-12&limit=1")).toEqual([ledger[0]]);
+  expect(await page("toDate=" + date)).toEqual([ledger[1]]);
+  expect(await page("fromDate=2026-05-13")).toEqual([]);
+  for (const params of ["limit=0", "limit=201", "limit=1.5", "offset=-1", "offset=", "fromDate=2026-02-30",
+    "fromDate=2026-05-15&toDate=2026-05-14"]) {
+    expect((await app.request("/api/entries?" + params)).status).toBe(400);
+  }
   expect(await (await app.request("/api/entries?accountId=saving")).json()).toEqual([]);
   expect((await app.request("/api/entries?accountId=unknown")).status).toBe(404);
   expect((await app.request("/api/entries?accountId=")).status).toBe(400);
@@ -509,4 +629,162 @@ test("auth defaults to enabled, supports bearer and session cookies, and can be 
   const logout = await protectedApp.request("/api/auth/logout", { method: "POST", headers: { cookie: cookie! } });
   expect(logout.status).toBe(200);
   expect(logout.headers.get("set-cookie")).toContain("Max-Age=0");
+});
+
+test("invalid MCP thresholds fail during app setup", () => {
+  const previous = process.env.TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR;
+  try {
+    for (const raw of ["", "-1", "3.5", "abc", "9007199254740992"]) {
+      process.env.TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR = raw;
+      expect(() => createApp(db)).toThrow("TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR");
+    }
+    process.env.TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR = "0";
+    expect(() => createApp(db)).not.toThrow();
+  } finally {
+    if (previous === undefined) delete process.env.TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR;
+    else process.env.TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR = previous;
+  }
+});
+
+test("idle assets accrue in Statistics until the same monthly charge is posted", async () => {
+  await post("/api/intents", { type: "ASSET_BUY", entryDate: date, description: "Desk",
+    paymentAccountId: "cash", amountMinor: 10000,
+    asset: { name: "Desk", deprMethod: "STRAIGHT_LINE", usefulLifeMonths: 10, salvageValueMinor: 0 } });
+  db.update(fixedAssets).set({ status: "IDLE" }).run();
+  const snapshot = async (): Promise<Bootstrap> =>
+    (await app.request("/api/bootstrap?month=2026-05&asOfDate=2026-05-31")).json();
+  expect(pendingDepreciation((await snapshot()).assets, "2026-05")).toBe(1000);
+  expect(await (await post("/api/assets/run-depreciation", { yearMonth: "2026-05" })).json()).toEqual({ entriesPosted: 1 });
+  const after = await snapshot();
+  expect(after.accrual.depreciation).toBe(1000);
+  expect(pendingDepreciation(after.assets, "2026-05")).toBe(0);
+});
+
+test("ledger and CSV use opening net value and foreign disposal receipts even at a loss", async () => {
+  const { assetId } = await (await post("/api/intents", { type: "OPENING", kind: "ASSET", entryDate: date,
+    description: "Desk", openingMonth: "2026-05", asset: { name: "Desk", purchaseDate: "2026-04-01",
+      purchasePriceMinor: 10000, usefulLifeMonths: 10, salvageValueMinor: 0, deprMethod: "STRAIGHT_LINE" } })).json();
+  const receipt = await (await post("/api/accounts", { name: "Dollar", subtype: "CASH", currency: "USD" })).json();
+  expect((await post("/api/assets/" + assetId + "/dispose", { description: "Sold", entryDate: "2026-06-05",
+    proceedsMinor: 500, receiptAccountId: receipt.id, fxRate: 7 })).status).toBe(201);
+  const entries: Bootstrap["entries"] = await (await app.request("/api/entries")).json();
+  expect(entryTotalMinor(entries.find(e => e.intentType === "OPENING")!)).toBe(8000);
+  expect(entryTotalMinor(entries.find(e => e.intentType === "ASSET_DISPOSE")!)).toBe(3500);
+  const csv = transactionsCsv(entries);
+  expect(csv).toContain('"OPENING","Desk","80.00"');
+  expect(csv).toContain('"ASSET_DISPOSE","Sold","35.00"');
+});
+
+test("patching includeInLiquid excludes locked savings from liquid net worth while keeping total net worth", async () => {
+  const locked = await (await post("/api/accounts", { name: "Housing Fund", subtype: "SAVING", currency: "CNY" })).json();
+  const inv = await (await post("/api/accounts", { name: "USD Bond", subtype: "INVESTMENT", currency: "USD" })).json();
+  await post("/api/intents", { type: "OPENING", kind: "ACCOUNT", entryDate: date, description: "Fund",
+    accountId: locked.id, amountMinor: 50000 });
+  const before = await (await app.request("/api/reports/balance-sheet?asOfDate=" + date)).json();
+  expect(before.liquid.SAVING).toBe(50000);
+  expect(before.liquidNetWorth).toBe(50000);
+  expect(before.netWorth).toBe(50000);
+
+  const patched = await post("/api/accounts/" + locked.id, { includeInLiquid: false }, "PATCH");
+  expect(patched.status).toBe(200);
+  expect((await patched.json()).includeInLiquid).toBe(false);
+  expect((await post("/api/accounts/" + inv.id, { includeInLiquid: true }, "PATCH")).status).toBe(400);
+
+  const after = await (await app.request("/api/reports/balance-sheet?asOfDate=" + date)).json();
+  expect(after.liquid.SAVING).toBe(0);
+  expect(after.liquidNetWorth).toBe(0);
+  expect(after.netWorth).toBe(50000);
+});
+
+test("excludeFromBudget separates one-off expenses from daily budget while preserving full cashflow and accrual", async () => {
+  await post("/api/intents", { type: "INCOME", entryDate: date, description: "Salary",
+    receiptAccountId: "cash", incomeAccountId: "income", amountMinor: 200000 });
+  const dailyRes = await post("/api/intents", { ...expense, paymentAccountId: "cash", amountMinor: 5000, description: "Lunch" });
+  expect(dailyRes.status).toBe(201);
+  const { entryId: oneOffId } = await (await post("/api/intents", {
+    ...expense, paymentAccountId: "cash", amountMinor: 100000, description: "Family surgery", excludeFromBudget: true,
+  })).json();
+
+  const cf = await (await app.request(`/api/reports/cashflow?fromDate=${date}&toDate=${date}`)).json();
+  expect(cf.regularSpend).toBe(5000);
+  expect(cf.extraordinarySpend).toBe(100000);
+  expect(cf.operatingSpend).toBe(105000);
+  expect(cf.netCashflow).toBe(95000);
+
+  const acc = await (await app.request(`/api/reports/accrual?fromDate=${date}&toDate=${date}`)).json();
+  expect(acc.regularExpense).toBe(5000);
+  expect(acc.extraordinaryExpense).toBe(100000);
+  expect(acc.operatingExpense).toBe(105000);
+  expect(acc.netIncome).toBe(95000);
+
+  // Toggle flag via PATCH /api/entries/:id/budget without touching postings
+  const toggled = await post(`/api/entries/${oneOffId}/budget`, { excludeFromBudget: false }, "PATCH");
+  expect(toggled.status).toBe(200);
+  expect((await toggled.json()).excludeFromBudget).toBe(false);
+  const cfAfter = await (await app.request(`/api/reports/cashflow?fromDate=${date}&toDate=${date}`)).json();
+  expect(cfAfter.regularSpend).toBe(105000);
+  expect(cfAfter.extraordinarySpend).toBe(0);
+
+  // Patching parentId links subcategories to parent categories and rejects cycles
+  const child = await (await post("/api/accounts", { name: "Food", subtype: "OPERATING_EXPENSE", currency: "CNY" })).json();
+  const linked = await post(`/api/accounts/${child.id}`, { parentId: "expense-01" }, "PATCH");
+  expect(linked.status).toBe(200);
+  expect((await linked.json()).parentId).toBe("expense-01");
+  expect((await post(`/api/accounts/${child.id}`, { parentId: child.id }, "PATCH")).status).toBe(400);
+  expect((await post(`/api/accounts/expense-01`, { parentId: child.id }, "PATCH")).status).toBe(400);
+});
+
+test("openDatabase creates nested parent directories automatically", () => {
+  const dir = mkdtempSync(join(tmpdir(), "topaz-nested-"));
+  const nestedPath = join(dir, "a", "b", "ledger.sqlite");
+  let nestedDb: ReturnType<typeof openDatabase> | undefined;
+  try {
+    nestedDb = openDatabase(nestedPath);
+    expect(existsSync(nestedPath)).toBe(true);
+    seedDefaultAccounts(nestedDb);
+    expect(nestedDb.select().from(accounts).all().length).toBeGreaterThan(0);
+  } finally {
+    nestedDb?.$client.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("POST /api/accounts validates ISO-4217 currencies and DELETE /api/accounts/:id enforces safety guards", async () => {
+  expect((await post("/api/accounts", { name: "Bogus", subtype: "CASH", currency: "NOT" })).status).toBe(400);
+  const usd = await post("/api/accounts", { name: "USD Cash", subtype: "CASH", currency: "USD" });
+  expect(usd.status).toBe(201);
+  const usdAccount = await usd.json();
+
+  // Unused user-created account can be deleted
+  const tempCat = await (await post("/api/accounts", { name: "Temp Cat", subtype: "OPERATING_EXPENSE", currency: "CNY" })).json();
+  expect((await app.request(`/api/accounts/${tempCat.id}`, { method: "DELETE" })).status).toBe(204);
+
+  // Account with child cannot be deleted
+  const parentCat = await (await post("/api/accounts", { name: "Parent Cat", subtype: "OPERATING_EXPENSE", currency: "CNY" })).json();
+  const childCat = await (await post("/api/accounts", { name: "Child Cat", subtype: "OPERATING_EXPENSE", currency: "CNY", parentId: parentCat.id })).json();
+  expect((await app.request(`/api/accounts/${parentCat.id}`, { method: "DELETE" })).status).toBe(400);
+  expect((await app.request(`/api/accounts/${childCat.id}`, { method: "DELETE" })).status).toBe(204);
+  expect((await app.request(`/api/accounts/${parentCat.id}`, { method: "DELETE" })).status).toBe(204);
+
+  // System account cannot be deleted
+  expect((await app.request("/api/accounts/opening-equity", { method: "DELETE" })).status).toBe(400);
+
+  // Account with postings cannot be deleted
+  db.insert(exchangeRates).values({ date, fromCurrency: "USD", toCurrency: "CNY", rate: 7 }).run();
+  expect((await post("/api/intents", {
+    type: "EXPENSE",
+    entryDate: date,
+    description: "Coffee USD",
+    paymentAccountId: usdAccount.id,
+    expenseAccountId: "expense-01",
+    amountMinor: 500,
+  })).status).toBe(201);
+  expect((await app.request(`/api/accounts/${usdAccount.id}`, { method: "DELETE" })).status).toBe(400);
+
+  // transactionsCsv preserves native foreign currency/amount and includes Account/Category columns
+  const allAccounts = await (await app.request("/api/accounts")).json();
+  const entries = await (await app.request("/api/entries")).json();
+  const csv = transactionsCsv(entries, allAccounts);
+  expect(csv.split("\n")[0]).toBe("\uFEFFDate,Type,Description,CNY Amount,Foreign Currency,Foreign Amount,Status,Account,Category");
+  expect(csv).toContain('"Coffee USD","35.00","USD","5.00","SETTLED","USD Cash","Basic"');
 });

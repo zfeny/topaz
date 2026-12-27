@@ -7,8 +7,8 @@ import { openDatabase } from "../src/db";
 import { accounts, exchangeRates, fixedAssets, journalEntries, postings } from "../src/db/schema";
 import { monthlyCharge, previewAssetValuation, runMonthlyDepreciation } from "../src/engine/depreciation";
 import { DomainError, getAccount, getAsset, NotFound } from "../src/engine/domain";
-import { postIntent } from "../src/engine/intents";
-import { balance, cny, deleteJournalEntry, postJournalEntry, replaceJournalEntry } from "../src/engine/ledger";
+import { postIntent, settleEntry } from "../src/engine/intents";
+import { balance, cny, deleteJournalEntry, origBalance, postJournalEntry, replaceJournalEntry } from "../src/engine/ledger";
 import { getAccrualReport, getBalanceSheet, getCashflowReport } from "../src/engine/reports";
 import { seed } from "../src/engine/seed";
 
@@ -68,7 +68,7 @@ test("liquid and liability openings, operating income/expense and transfers reco
   const transfer = postIntent(db, { ...meta, type: "TRANSFER", fromAccountId: "cash", toAccountId: "saving", amountMinor: 400 });
   expect(db.select().from(journalEntries).where(eq(journalEntries.id, transfer.entryId)).get()?.cashflowType).toBe("NON_CASH");
   expect(cashflow().operating).toBe(1700);
-  expect(accrual()).toEqual({ operatingIncome: 2000, operatingExpense: 300, depreciation: 0, disposalPnl: 0, netIncome: 1700 });
+  expect(accrual()).toEqual({ operatingIncome: 2000, operatingExpense: 300, regularExpense: 300, extraordinaryExpense: 0, depreciation: 0, disposalPnl: 0, netIncome: 1700 });
   expect(getBalanceSheet(db, jan)).toEqual({ liquid: { CASH: 9600, SAVING: 400, CHECKING: 2000, CREDIT: -1800 },
     liquidNetWorth: 10200, receivable: 600, investmentNet: 0, fixedNet: 0, netWorth: 10800 });
   expect(getBalanceSheet(db, "2023-12-31").netWorth).toBe(0);
@@ -163,6 +163,58 @@ test("revaluation uses the dated ledger balance and stays isolated from cashflow
   expect(cashflow().netCashflow).toBe(0);
   expect(accrual().netIncome).toBe(0);
   expect(() => deleteJournalEntry(db, transfer.entryId)).toThrow("later investment revaluation");
+});
+
+test("revaluation closes the entire day to posting, editing, deleting and settling its inputs", () => {
+  const transfer = { ...meta, type: "TRANSFER" as const, fromAccountId: "cash", toAccountId: "investment", amountMinor: 100 };
+  const { entryId } = postIntent(db, transfer);
+  db.insert(exchangeRates).values({ date: jan, fromCurrency: "USD", toCurrency: "CNY", rate: 7 }).run();
+  const spend = postIntent(db, { ...meta, type: "EXPENSE", paymentAccountId: "investment",
+    expenseAccountId: "expense-01", spentCurrency: "USD", spentAmountMinor: 5 });
+  const first = invest(jan, 120);
+  expect(() => postIntent(db, transfer)).toThrow("same-day");
+  expect(() => openCash(5, "investment")).toThrow("same-day");
+  expect(() => deleteJournalEntry(db, entryId)).toThrow("same-day");
+  expect(() => settleEntry(db, spend.entryId, 40)).toThrow("same-day");
+  expect(() => replaceJournalEntry(db, entryId, tx => postIntent(tx, transfer, entryId))).toThrow("same-day");
+  const next = postIntent(db, { ...transfer, entryDate: "2024-01-02" });
+  expect(() => replaceJournalEntry(db, next.entryId, tx => postIntent(tx, transfer, next.entryId))).toThrow("same-day");
+  expect(book("investment")).toBe(220);
+
+  const last = invest(jan, 130);
+  expect(() => deleteJournalEntry(db, first.entryId)).toThrow("same-day");
+  replaceJournalEntry(db, last.entryId, tx => postIntent(tx, { ...meta, type: "INVEST_REVALUE",
+    accountId: "investment", targetMarketValueMinor: 150 }, last.entryId));
+  expect(book("investment", jan)).toBe(150);
+  deleteJournalEntry(db, last.entryId);
+  expect(book("investment", jan)).toBe(120);
+  deleteJournalEntry(db, first.entryId);
+  expect(book("investment", jan)).toBe(65);
+  expect(() => postIntent(db, transfer)).not.toThrow();
+});
+
+test("foreign-currency investment revaluation tracks exact native balance and CNY unrealized PnL", () => {
+  db.insert(accounts).values({ id: "usd-inv", name: "USD Invest", rootType: "ASSET", subtype: "INVESTMENT", currency: "USD", includeInLiquid: false }).run();
+  postIntent(db, { ...meta, entryDate: "2024-01-01", type: "OPENING", kind: "ACCOUNT", accountId: "usd-inv", amountMinor: 100000, fxRate: 7 });
+  postIntent(db, { ...meta, entryDate: "2024-02-01", type: "TRANSFER", fromAccountId: "cash", toAccountId: "usd-inv", amountMinor: 330000, toFxRate: 6.6 });
+  expect(origBalance(db, "usd-inv", end)).toBe(150000);
+  expect(book("usd-inv")).toBe(1030000);
+
+  const reval = postIntent(db, { ...meta, entryDate: "2024-03-01", type: "INVEST_REVALUE", accountId: "usd-inv", targetMarketValueMinor: 140000, fxRate: 6.8 });
+  expect(db.select().from(postings).where(eq(postings.entryId, reval.entryId)).all()).toContainEqual(
+    expect.objectContaining({ accountId: "usd-inv", origCurrency: "USD", origAmount: -10000, fxRate: 6.8, baseAmount: -78000 }));
+  expect(origBalance(db, "usd-inv", end)).toBe(140000);
+  expect(book("usd-inv")).toBe(952000);
+  expect(book("unrealized-pnl")).toBe(78000);
+
+  const fxOnly = postIntent(db, { ...meta, entryDate: "2024-04-01", type: "INVEST_REVALUE", accountId: "usd-inv", targetMarketValueMinor: 140000, fxRate: 7 });
+  expect(db.select().from(postings).where(eq(postings.entryId, fxOnly.entryId)).all()).toContainEqual(
+    expect.objectContaining({ accountId: "usd-inv", origCurrency: "USD", origAmount: 0, fxRate: 7, baseAmount: 28000 }));
+  expect(origBalance(db, "usd-inv", end)).toBe(140000);
+  expect(book("usd-inv")).toBe(980000);
+  expect(book("unrealized-pnl")).toBe(50000);
+  expect(cashflow().netCashflow).toBe(0);
+  expect(accrual().netIncome).toBe(0);
 });
 
 test("foreign-currency expenses lock original minor units and dated CNY rate", () => {

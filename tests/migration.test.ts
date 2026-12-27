@@ -48,9 +48,9 @@ test("upgrading a populated copy of migration 0000 preserves every original colu
       ).toEqual([["SINGLE", 0, null]]);
       expect(
         upgraded
-          .query("select settlement_status, spent_currency, spent_amount_minor from journal_entries")
+          .query("select settlement_status, spent_currency, spent_amount_minor, exclude_from_budget from journal_entries")
           .values(),
-      ).toEqual([["SETTLED", null, null]]);
+      ).toEqual([["SETTLED", null, null, 0]]);
       for (const [name, column] of [
         ["posting_account", "account_id"],
         ["posting_entry", "entry_id"],
@@ -96,5 +96,39 @@ test("settlement migration restores replayable actual amounts and CNY identity r
       .toEqual([[null], [520]]);
   } finally {
     db.close();
+  }
+});
+
+test("ezBookkeeping transfers preserve mixed currency scales and rounded CNY amounts", async () => {
+  const dir = mkdtempSync(join(import.meta.dir, "ezbk-"));
+  try {
+    const source = join(dir, "source.sqlite"), target = join(dir, "target.sqlite");
+    const src = new Database(source);
+    src.exec(`
+      CREATE TABLE account(account_id, category, type, name, currency, balance, hidden, deleted, display_order);
+      CREATE TABLE transaction_category(category_id, type, parent_category_id, name, deleted, display_order);
+      CREATE TABLE "transaction"(transaction_id, type, category_id, account_id, transaction_time, timezone_utc_offset,
+        amount, related_id, related_account_id, related_account_amount, comment, deleted);
+      INSERT INTO account VALUES (1,1,0,'Yuan','CNY',-900,0,0,1), (2,1,0,'Yen','JPY',79,0,0,2),
+        (3,1,0,'Dinar','KWD',500,0,0,3);
+      INSERT INTO "transaction" VALUES (1,4,0,1,0,0,1000,0,2,200,'Buy yen',0),
+        (2,4,0,2,0,0,101,0,3,500,'Buy dinars',0), (3,4,0,2,0,0,20,0,1,100,'Sell yen',0);
+    `);
+    src.close();
+    const dst = openDatabase(target).$client;
+    dst.exec("INSERT INTO exchange_rates VALUES ('1970-01-01','JPY','CNY',0.05149)");
+    dst.close();
+    const child = Bun.spawn([process.execPath, "scripts/migrate-ezbk.ts", "--source", source, "--target", target],
+      { cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe" });
+    expect(await child.exited).toBe(0);
+    const migrated = new Database(target, { readonly: true });
+    try {
+      expect(migrated.query("SELECT orig_currency, orig_amount, base_amount FROM postings WHERE orig_amount > 0 ORDER BY rowid").values())
+        .toEqual([["JPY", 200, 1000], ["KWD", 500, 520], ["CNY", 100, 100]]);
+    } finally {
+      migrated.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
   }
 });

@@ -1,116 +1,64 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  ArrowLeft,
   BookOpen,
-  Calendar,
-  ChartColumn,
   Check,
   ChevronRight,
-  Wallet,
-  Gem,
-  Settings as SettingsIcon,
+  FileSpreadsheet,
+  LayoutDashboard,
   PanelLeft,
   Plus,
+  Settings as SettingsIcon,
+  Wallet,
   X,
 } from "lucide-react";
-import { AccountsWorkspace, useDesktopAccounts, accountLedgerUrl, canAddEntry } from "./accounts";
-import { Statistics } from "./statistics";
+import {
+  AccountsWorkspace,
+  accountLedgerUrl,
+  canAddEntry,
+  useDesktopAccounts,
+  type AccountsUiState,
+} from "./accounts";
+import { Overview } from "./statistics";
+import { FinancialReport } from "./report";
 import { Settings } from "./settings";
 import { api, period, today, useLoad, type Bootstrap } from "./data";
 import { QuickEntry } from "./entry";
-import { Entries } from "./ledger";
+import { LedgerView } from "./ledger";
+import {
+  applyNavigation,
+  currentNavId,
+  initScrollRestoration,
+  isInternalEntry,
+  saveScrollPosition,
+  usePendingScroll,
+  type NavigateOptions,
+  type PendingScroll,
+} from "./nav";
 import { Alert, MonthPicker } from "./ui";
 import { DISPLAY_CURRENCIES, I18nProvider, useI18n, type DisplayCurrency, type Notice } from "./i18n";
 import "./style.css";
 
+initScrollRestoration();
+
 const pages = [
-  { path: "/", name: "Transactions", Icon: BookOpen },
-  { path: "/accounts", name: "Accounts", Icon: Wallet },
-  { path: "/entry", name: "Quick entry", Icon: Plus },
-  { path: "/stats", name: "Statistics", Icon: ChartColumn },
-  { path: "/settings", name: "Settings", Icon: SettingsIcon },
+  { path: "/", name: "Overview", Icon: LayoutDashboard, mobile: true },
+  { path: "/accounts", name: "Accounts", Icon: Wallet, mobile: true },
+  { path: "/entry", name: "Quick entry", Icon: Plus, mobile: true },
+  { path: "/ledger", name: "Ledger", Icon: BookOpen, mobile: true },
+  { path: "/report", name: "Report", Icon: FileSpreadsheet, mobile: false },
+  { path: "/settings", name: "Settings", Icon: SettingsIcon, mobile: true },
 ] as const;
 
-function monthOptions(selected: string) {
-  const anchor = selected > today().slice(0, 7) ? selected : today().slice(0, 7);
-  const [year, mon] = anchor.split("-").map(Number);
-  const list: string[] = [];
-  for (let i = 0; i < 12; i++) {
-    const d = new Date(year, mon - 1 - i, 1);
-    list.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
-  }
-  return list;
+function normalizePath(pathname: string): string {
+  if (pathname === "/stats") return "/";
+  if (pathname === "/reports") return "/report";
+  if (pathname === "/assets") return "/accounts";
+  if (pathname === "/transactions") return "/ledger";
+  return pathname;
 }
 
-function Transactions({
-  data,
-  budget,
-  month,
-  setMonth,
-  done,
-}: {
-  data: Bootstrap;
-  budget: number;
-  month: string;
-  setMonth: (m: string) => void;
-  done: (msg: Notice) => void;
-}) {
-  const { t, locale, money } = useI18n();
-  const { entries, accounts, cashflow } = data;
-  const spend = cashflow.operatingSpend - cashflow.capex;
-  const months = monthOptions(month);
-  const monthFmt = new Intl.DateTimeFormat(locale, { year: "numeric", month: "long" });
-  return (
-    <div className="tx-layout">
-      <aside className="account-directory tx-month-rail" aria-label={t("Months")}>
-        <dl className="rail-totals">
-          <div>
-            <dt>{t("Monthly cashflow spend")}</dt>
-            <dd>{money(spend)}</dd>
-          </div>
-          <div>
-            <dt>{t(spend > budget ? "{value} over budget" : "{value} remaining", money(Math.abs(budget - spend)))}</dt>
-            <dd />
-          </div>
-        </dl>
-        <nav className="category-nav">
-          {months.map((m) => (
-            <button
-              key={m}
-              type="button"
-              className="category-link"
-              aria-current={m === month ? "page" : undefined}
-              onClick={() => setMonth(m)}
-            >
-              <Calendar size={15} />
-              <span>{monthFmt.format(new Date(`${m}-01T00:00:00`))}</span>
-              {m === month && <strong>{entries.length}</strong>}
-            </button>
-          ))}
-        </nav>
-      </aside>
-      <div>
-        <div className="month-summary tx-mobile-summary">
-          <span>
-            {t("Monthly cashflow spend")} <strong>{money(spend)}</strong>
-          </span>
-          <span className={spend > budget ? "over-budget" : ""}>
-            {t(spend > budget ? "{value} over budget" : "{value} remaining", money(Math.abs(budget - spend)))}
-          </span>
-        </div>
-        <section className="panel activity">
-          <div className="section-heading">
-            <h2>{t("Journal entries")}</h2>
-            <span className="sub">
-              {entries.length === 1 ? t("1 entry") : t("{value} entries", entries.length)}
-            </span>
-          </div>
-          <Entries entries={entries} accounts={accounts} done={done} />
-        </section>
-      </div>
-    </div>
-  );
-}
 function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
   const { t, locale, setLocale } = useI18n();
   const [token, setToken] = useState("");
@@ -118,7 +66,10 @@ function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
   const [error, setError] = useState("");
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!token.trim()) return;
+    if (!token.trim()) {
+      setError(t("Please enter your access token."));
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -132,11 +83,9 @@ function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
   }
   return (
     <div className="unlock-shell">
-      <form className="panel unlock-card" onSubmit={submit}>
+      <form className="panel unlock-card" onSubmit={submit} noValidate>
         <div className="unlock-brand">
-          <span>
-            <Gem size={24} />
-          </span>
+          <img src="/topaz.svg" alt="" className="brand-mark" width={34} height={34} />
           <strong>Topaz</strong>
         </div>
         <h1>{t("Unlock Topaz")}</h1>
@@ -148,9 +97,15 @@ function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
             autoFocus
             autoComplete="current-password"
             value={token}
-            onChange={(e) => setToken(e.target.value)}
+            onChange={(e) => {
+              setToken(e.target.value);
+              if (error) setError("");
+            }}
             required
           />
+          <small className="field-hint">
+            {t("Set via TOPAZ_AUTH_TOKEN or read from <db>.auth-token.")}
+          </small>
         </label>
         {error && <Alert>{error}</Alert>}
         <div className="unlock-actions">
@@ -179,7 +134,12 @@ function App() {
       .then(setAuth)
       .catch((err) => setAuthError(err instanceof Error ? err.message : "Failed to load auth status"));
   }, []);
-  if (authError) return <div className="unlock-shell"><Alert>{authError}</Alert></div>;
+  if (authError)
+    return (
+      <div className="unlock-shell">
+        <Alert>{authError}</Alert>
+      </div>
+    );
   if (!auth) return null;
   if (auth.authEnabled && !auth.authenticated) {
     return <UnlockScreen onUnlocked={() => setAuth({ authEnabled: true, authenticated: true })} />;
@@ -201,54 +161,143 @@ function App() {
 function LedgerApp({ onLock }: { onLock?: () => void }) {
   const { t, locale, setLocale, displayCurrency, setDisplayCurrency, fxQuote, fxError, noticeText } = useI18n();
   const activeCurrency = DISPLAY_CURRENCIES.find((c) => c.code === displayCurrency) ?? DISPLAY_CURRENCIES[0];
-  const [route, setRoute] = useState(location.pathname + location.search),
-    [month, setMonth] = useState(today().slice(0, 7));
-  const [version, setVersion] = useState(0),
-    [message, setMessage] = useState<Notice>();
+
+  const [route, setRoute] = useState(() => location.pathname + location.search);
+  const [pendingScroll, setPendingScroll] = useState<PendingScroll>(null);
+  const [month, setMonth] = useState(() => today().slice(0, 7));
+  const [version, setVersion] = useState(0);
+  const [message, setMessage] = useState<Notice>();
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+
+  // Persisted Accounts view UI state across mobile drilldown -> back.
+  const [mobileCategory, setMobileCategory] = useState<AccountsUiState["mobileCategory"]>("ALL");
+  const [hideZero, setHideZeroState] = useState<boolean>(
+    () => localStorage.getItem("topaz.hideZero") === "true",
+  );
+  const [recentAccountIds, setRecentAccountIds] = useState<string[]>([]);
+  const [activePockets, setActivePockets] = useState<Record<string, string>>({});
+
+  const setHideZero = (v: boolean) => {
+    localStorage.setItem("topaz.hideZero", String(v));
+    setHideZeroState(v);
+  };
+
+  const accountsUiState: AccountsUiState = {
+    mobileCategory,
+    setMobileCategory,
+    hideZero,
+    setHideZero,
+    recentAccountIds,
+    addRecentAccountIds: (ids) => setRecentAccountIds((prev) => [...new Set([...prev, ...ids])]),
+    activePockets,
+    setActivePocket: (groupKey, pocketId) =>
+      setActivePockets((prev) => ({ ...prev, [groupKey]: pocketId })),
+  };
+
   useEffect(() => {
-    const update = () => setRoute(location.pathname + location.search);
-    window.addEventListener("popstate", update);
-    return () => window.removeEventListener("popstate", update);
+    const onPopState = () => {
+      const id = currentNavId();
+      setRoute(location.pathname + location.search);
+      setPendingScroll({ kind: "restore", navId: id });
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  // Hide mobile bottom navigation while a soft keyboard is visibly open.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const check = () => {
+      const ratio = vv.height / window.innerHeight;
+      const focused =
+        document.activeElement instanceof HTMLInputElement ||
+        document.activeElement instanceof HTMLTextAreaElement ||
+        document.activeElement instanceof HTMLSelectElement;
+      setKeyboardOpen(focused && ratio < 0.78);
+    };
+    vv.addEventListener("resize", check);
+    document.addEventListener("focusin", check);
+    document.addEventListener("focusout", check);
+    return () => {
+      vv.removeEventListener("resize", check);
+      document.removeEventListener("focusin", check);
+      document.removeEventListener("focusout", check);
+    };
+  }, []);
+
   useEffect(() => {
     if (!message) return;
-    const id = setTimeout(() => setMessage(undefined), 4500);
+    const id = setTimeout(() => setMessage(undefined), 4200);
     return () => clearTimeout(id);
   }, [message]);
-  const [pathname, search] = route.split("?");
-  const path = pathname === "/ledger" ? "/" : pathname === "/assets" ? "/accounts" : pathname;
-  const [budget, setBudget] = useState(() =>
-    Number(localStorage.getItem("topaz.monthlyBudgetMinor") ?? 200000),
-  );
+
+  const [rawPathname, search] = route.split("?");
+  const path = normalizePath(rawPathname);
+  const [budget, setBudget] = useState(() => {
+    const raw = localStorage.getItem("topaz.monthlyBudgetMinor");
+    if (raw === null) return 0;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  });
   const [archived, setShowArchived] = useState(() => localStorage.getItem("topaz.showArchived") === "true");
   function setArchived(show: boolean) {
     localStorage.setItem("topaz.showArchived", String(show));
     setShowArchived(show);
   }
+
   const params = new URLSearchParams(search);
   const desktop = useDesktopAccounts();
   const accountId = params.get("accountId");
-  const assetsTab = pathname === "/assets" || params.get("tab") === "assets";
+  const assetsTab = rawPathname === "/assets" || params.get("tab") === "assets";
   const { asOf } = period(month);
-  const state = useLoad(month + "/" + asOf + "/" + version, () =>
-    api<Bootstrap>("bootstrap?" + new URLSearchParams({ month, asOfDate: asOf })),
+
+  const state = useLoad(
+    month + "/" + asOf + "/" + version,
+    () => api<Bootstrap>("bootstrap?" + new URLSearchParams({ month, asOfDate: asOf })),
+    { keepPrevious: true },
   );
-  const data = state?.data;
+  const data = state.data;
   const page = pages.find((p) => p.path === path) ?? pages[0];
   const selected = data?.accounts.find((account) => account.id === accountId);
-  const go = (url: string) => {
-    history.pushState(null, "", url);
+
+  const go = useCallback((url: string, opts?: NavigateOptions) => {
+    const { pending } = applyNavigation(url, opts);
     setRoute(location.pathname + location.search);
-    window.scrollTo(0, 0);
-  };
+    if (pending) setPendingScroll(pending);
+  }, []);
+
+  const goBack = useCallback(
+    (fallbackUrl: string) => {
+      saveScrollPosition(currentNavId(), window.scrollY);
+      if (isInternalEntry()) {
+        history.back();
+      } else {
+        go(fallbackUrl, { replace: true, scroll: "top" });
+      }
+    },
+    [go],
+  );
+
+  const clearPendingScroll = useCallback(() => setPendingScroll(null), []);
+  usePendingScroll(pendingScroll, Boolean(data), clearPendingScroll);
+
   const done = (text: Notice) => {
     setMessage(text);
     setVersion((v) => v + 1);
   };
+
+  const showMonthPicker =
+    page.path === "/" ||
+    page.path === "/ledger" ||
+    (page.path === "/accounts" && (assetsTab || (desktop && !selected)));
+
+  const mobileDetailBack = !desktop && ((page.path === "/accounts" && Boolean(selected)) || page.path === "/report");
+
   const nav = (mobile: boolean) => (
     <nav aria-label={t(mobile ? "Mobile navigation" : "Main navigation")}>
       {pages
-        .filter((p) => mobile || p.path !== "/entry")
+        .filter((p) => (mobile ? p.mobile : p.path !== "/entry"))
         .map(({ path: href, Icon, name }) => (
           <a
             className={href === "/entry" ? "nav-add" : undefined}
@@ -257,42 +306,42 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
             href={href}
             aria-current={page.path === href ? "page" : undefined}
             onClick={(e) => {
-              if (!e.metaKey && !e.ctrlKey) {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
                 e.preventDefault();
-                go(href);
+                go(href, { scroll: "top" });
               }
             }}
           >
             <span className="nav-item">
-              <Icon size={19} />
-              {href !== "/entry" && t(name)}
+              <Icon size={href === "/entry" ? 21 : 19} />
+              {href !== "/entry" && <span>{t(name)}</span>}
             </span>
           </a>
         ))}
     </nav>
   );
+
   return (
     <div className="shell">
-      <aside>
+      <aside className="desktop-sidebar">
         <a
           href="/"
           className="brand"
           onClick={(e) => {
             e.preventDefault();
-            go("/");
+            go("/", { scroll: "top" });
           }}
         >
-          <span>
-            <Gem size={25} />
-          </span>
+          <img src="/topaz.svg" alt="" className="brand-mark" width={36} height={36} />
           Topaz
         </a>
         <div className="sidebar-rule" />
         {nav(false)}
         <button
+          type="button"
           className="primary sidebar-add"
           aria-current={path === "/entry" ? "page" : undefined}
-          onClick={() => go("/entry")}
+          onClick={() => go("/entry", { scroll: "top" })}
         >
           <Plus size={17} />
           {t("Add entry")}
@@ -308,7 +357,7 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
               >
                 {DISPLAY_CURRENCIES.map((c) => (
                   <option key={c.code} value={c.code}>
-                    {t(c.name)}
+                    {c.code} · {t(c.name)}
                   </option>
                 ))}
               </select>
@@ -343,21 +392,47 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
             <ChevronRight size={13} />
             <strong>{t(page.name)}</strong>
           </div>
-          <span className="mobile-brand">
-            <Gem size={19} />
-            Topaz
-          </span>
-          {page.path !== "/entry" &&
-            page.path !== "/settings" &&
-            (!accountId || (desktop && path === "/accounts")) && (
-              <MonthPicker month={month} setMonth={setMonth} label={t("Reporting month")} />
+          <div className="mobile-topbar-left">
+            {mobileDetailBack ? (
+              <button
+                type="button"
+                className="mobile-back-btn"
+                onClick={() => goBack(page.path === "/report" ? "/" : "/accounts")}
+                aria-label={t("Back")}
+              >
+                <ArrowLeft size={18} />
+                <span>
+                  {page.path === "/report"
+                    ? t("Financial report")
+                    : selected
+                      ? selected.name
+                      : t("Account ledger")}
+                </span>
+              </button>
+            ) : (
+              <span className="mobile-brand">
+                <img src="/topaz.svg" alt="" className="mobile-brand-mark" width={28} height={28} />
+                <span>{t(page.name)}</span>
+              </span>
             )}
-        </header>
-        <div className={path === "/accounts" ? "content accounts-content" : "content"}>
-          <div className="page-title">
-            <h1>{path === "/accounts" && accountId && !desktop ? t("Account ledger") : t(page.name)}</h1>
           </div>
-          {state?.error ? (
+          {showMonthPicker && (
+            <MonthPicker month={month} setMonth={setMonth} label={t("Reporting month")} compact={!desktop} />
+          )}
+        </header>
+
+        <div className={path === "/accounts" ? "content accounts-content" : "content"}>
+          <div className="page-title desktop-page-title">
+            <h1>
+              {path === "/accounts" && accountId && !desktop
+                ? t("Account ledger")
+                : page.path === "/report"
+                  ? t("Financial report")
+                  : t(page.name)}
+            </h1>
+            {state.stale && <span className="sub">{t("Updating…")}</span>}
+          </div>
+          {state.error ? (
             <Alert>{state.error}</Alert>
           ) : !data ? (
             <p role="status">{t("Loading accounts…")}</p>
@@ -370,21 +445,34 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
               onLock={onLock}
             />
           ) : accountId !== null && !selected ? (
-            <Alert>Account not found</Alert>
+            <div className="panel empty">
+              <Alert>{t("Account not found")}</Alert>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => go("/accounts", { replace: true, scroll: "top" })}
+              >
+                {t("Back to accounts")}
+              </button>
+            </div>
           ) : page.path === "/entry" && selected && !canAddEntry(selected) ? (
             <Alert>Account unavailable for new entries</Alert>
           ) : page.path === "/accounts" ? (
             <AccountsWorkspace
+              version={version}
               data={data}
               selected={selected}
               desktop={desktop}
               month={month}
+              setMonth={setMonth}
               asOf={asOf}
               requestedGroup={params.get("group")}
               assetsTab={assetsTab}
               archived={archived}
               setArchived={setArchived}
+              uiState={accountsUiState}
               go={go}
+              goBack={goBack}
               done={done}
             />
           ) : page.path === "/entry" ? (
@@ -401,39 +489,71 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
                       ? "INCOME"
                       : "EXPENSE"
               }
-              done={(msg) => {
+              done={(msg, meta) => {
                 done(msg);
-                go(
-                  selected
-                    ? accountLedgerUrl(selected.id)
-                    : params.get("type") === "asset"
-                      ? "/accounts?tab=assets"
-                      : "/",
-                );
+                if (meta?.entryDate && /^\d{4}-\d{2}/.test(meta.entryDate)) {
+                  setMonth(meta.entryDate.slice(0, 7));
+                }
+                if (meta?.keepOpen) return;
+                const dest =
+                  meta?.action === "ASSET_BUY"
+                    ? "/accounts?tab=assets"
+                    : meta?.action === "INVEST_REVALUE" && meta.primaryId
+                      ? accountLedgerUrl(meta.primaryId)
+                      : selected && (!meta?.primaryId || meta.primaryId === selected.id)
+                        ? accountLedgerUrl(selected.id)
+                        : meta?.primaryId && selected
+                          ? accountLedgerUrl(meta.primaryId)
+                          : "/ledger";
+                go(dest, { replace: true, scroll: "top" });
               }}
             />
-          ) : page.path === "/stats" ? (
-            <Statistics
-              month={month}
+          ) : page.path === "/report" ? (
+            <FinancialReport
+              initialFrom={params.get("from")}
+              initialTo={params.get("to")}
+              version={version}
+              go={go}
+              onJumpMonth={(ym) => {
+                setMonth(ym);
+                go("/", { scroll: "top" });
+              }}
+              done={done}
+            />
+          ) : page.path === "/ledger" ? (
+            <LedgerView
               data={data}
+              stale={state.stale}
+              budget={budget}
+              month={month}
+              setMonth={setMonth}
+              done={done}
+            />
+          ) : (
+            <Overview
+              data={data}
+              stale={state.stale}
+              version={version}
+              month={month}
+              asOf={asOf}
               budget={budget}
               saveBudget={(amount) => {
                 localStorage.setItem("topaz.monthlyBudgetMinor", String(amount));
                 setBudget(amount);
                 setMessage("Budget saved.");
               }}
+              go={go}
+              done={done}
             />
-          ) : (
-            <Transactions data={data} budget={budget} month={month} setMonth={setMonth} done={done} />
           )}
         </div>
       </main>
-      <div className="mobile-nav">{nav(true)}</div>
+      <div className={keyboardOpen ? "mobile-nav is-hidden" : "mobile-nav"}>{nav(true)}</div>
       {message && (
         <div className="toast" role="status">
           <Check size={16} />
-          {noticeText(message)}
-          <button aria-label={t("Dismiss message")} onClick={() => setMessage(undefined)}>
+          <span>{noticeText(message)}</span>
+          <button type="button" aria-label={t("Dismiss message")} onClick={() => setMessage(undefined)}>
             <X size={14} />
           </button>
         </div>
@@ -441,6 +561,7 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
     </div>
   );
 }
+
 createRoot(document.getElementById("root")!).render(
   <I18nProvider>
     <App />

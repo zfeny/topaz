@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { DB } from "../db";
 import { exchangeRates } from "../db/schema";
-import { DomainError, getAccount, NotFound, requireThat } from "./domain";
+import { DomainError, getAccount, ledgerDate, NotFound, requireThat } from "./domain";
 import type { Intent } from "./intents";
 
 export class FxUnavailable extends DomainError {}
@@ -11,7 +11,12 @@ const liveTable = z.object({ result: z.literal("success"), base_code: z.literal(
   .refine(table => table.rates.CNY === 1);
 const historicalTable = z.object({ base: z.literal("CNY"), date: z.iso.date(), rates })
   .refine(table => Object.keys(table.rates).length > 0 && (table.rates.CNY === undefined || table.rates.CNY === 1));
-const pending = new WeakMap<DB, Map<string, Promise<void>>>();
+const pending = new WeakMap<DB, Map<string, ReturnType<typeof loadTable>>>();
+export type RateTable = (typeof exchangeRates.$inferInsert)[];
+type StageTable = (rows: RateTable) => void;
+export function cacheTable(db: DB, rows: RateTable) {
+  db.insert(exchangeRates).values(rows).onConflictDoNothing().run();
+}
 export function cachedRate(db: DB, currency: string, date: string) {
   return db
     .select()
@@ -25,8 +30,8 @@ export function cachedRate(db: DB, currency: string, date: string) {
     )
     .get()?.rate;
 }
-async function cacheTable(db: DB, date: string) {
-  const historical = date < new Date().toISOString().slice(0, 10);
+async function loadTable(db: DB, date: string, dryRun: boolean) {
+  const historical = date < ledgerDate();
   const url = historical ? `https://api.frankfurter.dev/v1/${date}?base=CNY`
     : process.env.FX_FEED_URL ?? "https://open.er-api.com/v6/latest/CNY";
   let response: Response;
@@ -51,28 +56,35 @@ async function cacheTable(db: DB, date: string) {
   const rows = Object.entries({ ...parsed.data.rates, CNY: 1 }).map(([fromCurrency, units]) => ({
     date, fromCurrency, toCurrency: "CNY", rate: 1 / units,
   }));
-  db.insert(exchangeRates).values(rows).onConflictDoNothing().run();
+  if (!dryRun) cacheTable(db, rows);
+  return rows;
 }
 
-export async function resolveRate(db: DB, currency: string, date: string) {
+export async function resolveRate(db: DB, currency: string, date: string, stage?: StageTable) {
   if (currency === "CNY") return { currency, date, rate: 1, source: "base" };
   const cached = cachedRate(db, currency, date);
   if (cached !== undefined) return { currency, date, rate: cached, source: "cache" };
   // The CNY identity row marks a complete table. Older caches may contain individual currencies only.
+  let rate: number | undefined;
   if (cachedRate(db, "CNY", date) === undefined) {
-    const requests = pending.get(db) ?? new Map<string, Promise<void>>();
+    const requests = pending.get(db) ?? new Map<string, ReturnType<typeof loadTable>>();
     pending.set(db, requests);
-    if (!requests.has(date)) requests.set(date, cacheTable(db, date).finally(() => requests.delete(date)));
-    await requests.get(date);
+    const key = stage ? "preview/" + date : date;
+    if (!requests.has(key)) requests.set(key, loadTable(db, date, Boolean(stage)).finally(() => requests.delete(key)));
+    const rows = await requests.get(key)!;
+    stage?.(rows);
+    rate = stage ? rows.find(row => row.fromCurrency === currency)?.rate : cachedRate(db, currency, date);
   }
-  const rate = cachedRate(db, currency, date);
   if (rate === undefined) throw new NotFound(`No FX quote for ${currency}/CNY on ${date}`);
   return { currency, date, rate, source: "live" };
 }
 
-// The synchronous kernel reads missing leg rates from the dated cache under its write transaction.
+// Always stage the single dated table. Only a successful write commits it;
+// the synchronous kernel reads the winning quotes under that same transaction.
 export async function prepareIntent(db: DB, intent: Intent) {
-  if (intent.type === "OPENING" && intent.kind === "ASSET") return;
+  const quotes = new Map<string, number>();
+  let table: RateTable | undefined;
+  if (intent.type === "OPENING" && intent.kind === "ASSET") return { quotes, table };
   const primary =
     "paymentAccountId" in intent
       ? intent.paymentAccountId
@@ -100,5 +112,9 @@ export async function prepareIntent(db: DB, intent: Intent) {
     const dest = getAccount(db, other).currency;
     if (dest !== currency && !(intent.type === "TRANSFER" && intent.toFxRate !== undefined)) needed.add(dest);
   }
-  await Promise.all([...needed].map((c) => resolveRate(db, c, intent.entryDate)));
+  await Promise.all([...needed].map(async currency => {
+    const { rate } = await resolveRate(db, currency, intent.entryDate, rows => { table = rows; });
+    quotes.set(currency, rate);
+  }));
+  return { quotes, table };
 }

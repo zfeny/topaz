@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, lte, or, sql } from "drizzle-orm";
 import type { DB } from "../db";
 import { accounts, fixedAssets, journalEntries, postings, type Asset } from "../db/schema";
 import { getAccount, integer, NotFound, requireThat, validDate } from "./domain";
@@ -14,34 +14,47 @@ export function balance(db: DB, accountId: string, date: string) {
     .where(and(eq(postings.accountId, accountId), lte(journalEntries.entryDate, date))).get()!;
   return integer(row.sum);
 }
+export function origBalance(db: DB, accountId: string, date: string) {
+  const row = db.select({ sum: sql<number>`coalesce(sum(${postings.origAmount}), 0)` })
+    .from(postings).innerJoin(journalEntries, eq(postings.entryId, journalEntries.id))
+    .where(and(eq(postings.accountId, accountId), lte(journalEntries.entryDate, date))).get()!;
+  return integer(row.sum);
+}
 
-// A revaluation fixes the balance as of its entry. Editing its inputs requires undoing it first.
-export function guardRevaluation(db: DB, accountId: string, date: string, editingId?: string) {
-  const later = editingId
-    ? or(gt(journalEntries.entryDate, date), and(eq(journalEntries.entryDate, date),
-        sql`journal_entries.rowid > (select rowid from journal_entries where id = ${editingId})`))
-    : gt(journalEntries.entryDate, date);
+// A valuation closes the whole day. Same-day valuations themselves unwind in reverse posting order.
+export function guardRevaluation(db: DB, accountId: string, entry: Pick<Entry, "entryDate" | "intentType">, editingId?: string) {
+  const date = entry.entryDate;
+  const later = entry.intentType !== "INVEST_REVALUE" ? gte(journalEntries.entryDate, date)
+    : editingId === undefined ? gt(journalEntries.entryDate, date)
+    : or(gt(journalEntries.entryDate, date), and(eq(journalEntries.entryDate, date),
+        sql`journal_entries.rowid > (select rowid from journal_entries where id = ${editingId})`));
   const blocked = db.select({ id: journalEntries.id }).from(journalEntries)
     .innerJoin(postings, eq(postings.entryId, journalEntries.id)).where(and(
       eq(postings.accountId, accountId), eq(journalEntries.intentType, "INVEST_REVALUE"), later)).get();
-  requireThat(!blocked, "Reverse the later investment revaluation first");
+  requireThat(!blocked, "Reverse the same-day or later investment revaluation first");
 }
 export function postJournalEntry(db: DB, entry: Entry) {
   return db.transaction(tx => {
     const { postings: lines, ...header } = entry;
     validDate(header.entryDate);
     requireThat(lines.length >= 2, "A journal entry needs at least two postings");
+    if (header.spentAmountMinor != null)
+      requireThat(integer(header.spentAmountMinor) > 0, "Spend must be positive");
     const sum = lines.reduce((s, p) => s + BigInt(integer(p.baseAmount)), 0n);
     requireThat(sum === 0n, "Base amounts must sum to zero");
     for (const p of lines) {
       integer(p.origAmount);
+      if (["INCOME", "EXPENSE", "TRANSFER", "ASSET_BUY"].includes(header.intentType)) {
+        requireThat(p.baseAmount !== 0 && Math.sign(p.origAmount) === Math.sign(p.baseAmount),
+          "Payment postings need nonzero amounts with matching signs");
+      }
       requireThat(Number.isFinite(p.fxRate) && p.fxRate > 0, "Invalid locked FX rate");
       const account = getAccount(tx, p.accountId);
       requireThat(!account.isArchived && account.currency === p.origCurrency, "Archived account or currency mismatch");
       if (p.origCurrency === "CNY") {
         requireThat(p.fxRate === 1 && p.origAmount === p.baseAmount, "CNY posting differs from its base amount");
       }
-      if (account.subtype === "INVESTMENT") guardRevaluation(tx, account.id, header.entryDate);
+      if (account.subtype === "INVESTMENT") guardRevaluation(tx, account.id, header);
     }
     const row = tx.insert(journalEntries).values(header).returning().get();
     tx.insert(postings).values(lines.map(line => ({ ...line, entryId: row.id }))).run();
@@ -86,7 +99,7 @@ export function deleteJournalEntry(db: DB, id: string, reverseDisposal = false) 
     const lines = tx.select({ id: postings.accountId, subtype: accounts.subtype }).from(postings)
       .innerJoin(accounts, eq(postings.accountId, accounts.id)).where(eq(postings.entryId, id)).all();
     for (const line of lines) {
-      if (line.subtype === "INVESTMENT") guardRevaluation(tx, line.id, entry.entryDate, id);
+      if (line.subtype === "INVESTMENT") guardRevaluation(tx, line.id, entry, id);
     }
     const ids = lines.map(l => l.id);
     const assets = tx.select().from(fixedAssets).where(or(inArray(fixedAssets.origAccountId, ids),

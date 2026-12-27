@@ -5,6 +5,13 @@ import { accounts, fixedAssets } from "../db/schema";
 import { DomainError, requireThat } from "../shared/money";
 export { DomainError, requireThat, integer, exact } from "../shared/money";
 export class NotFound extends DomainError {}
+export function ledgerDate(now = Date.now()) {
+  const offset = process.env.TOPAZ_TZ_OFFSET_HOURS ?? "0";
+  const hours = Number(offset);
+  requireThat(offset.trim() && Number.isFinite(hours) && Math.abs(hours) <= 14,
+    "TOPAZ_TZ_OFFSET_HOURS must be a number between -14 and 14");
+  return new Date(now + hours * 3600_000).toISOString().slice(0, 10);
+}
 export function validDate(date: string) {
   requireThat(/^\d{4}-\d{2}-\d{2}$/.test(date), "Expected YYYY-MM-DD");
   const time = Date.parse(date + "T00:00:00Z");

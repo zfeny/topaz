@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BUN="${BUN_BIN:-$(command -v bun || true)}"
+if [[ -z "$BUN" && -x "$HOME/.bun/bin/bun" ]]; then
+  BUN="$HOME/.bun/bin/bun"
+fi
+if [[ -z "$BUN" ]]; then
+  echo "topaz: bun runtime not found in PATH or \$HOME/.bun/bin/bun" >&2
+  exit 1
+fi
+SCRIPT_DIR="$(cd "$(dirname "$(realpath "$0")")" && pwd)"
+exec "$BUN" --no-env-file "$SCRIPT_DIR/../src/cli.ts" "$@"

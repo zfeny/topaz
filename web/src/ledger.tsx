@@ -1,21 +1,26 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ArrowDownLeft,
   ArrowRightLeft,
   ArrowUpRight,
   BookOpen,
+  Calendar,
   ChevronDown,
   ChevronRight,
+  Clock,
   Layers3,
+  Search,
+  X,
 } from "lucide-react";
 import {
   api,
-  names,
-  minorUnits,
+  entryTotalMinor,
   fraction,
-  type Bootstrap,
+  minorUnits,
+  names,
+  today,
   type Account,
-  type Accrual,
+  type Bootstrap,
   type Cashflow,
   type Entry,
   type Posting,
@@ -24,45 +29,91 @@ import { useI18n, type Notice } from "./i18n";
 import { EntryForm } from "./entry";
 import { Alert, Form, Modal } from "./ui";
 
+const DEFAULT_DESCRIPTIONS = new Set([
+  "expense",
+  "income",
+  "transfer",
+  "buy asset",
+  "asset purchase",
+  "asset sale",
+  "revalue invest",
+  "investment update",
+  "opening",
+  "opening balance",
+  "支出",
+  "收入",
+  "转账",
+  "购入资产",
+  "处置资产",
+  "投资估值",
+  "期初建账",
+]);
+
+export function formatOrig(minor: number, ccy: string) {
+  const digits = fraction(ccy);
+  return (
+    (minor / 10 ** digits).toLocaleString("en", {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }) +
+    " " +
+    ccy
+  );
+}
+
 export function PostingTable({ lines, accounts }: { lines: Posting[]; accounts: Account[] }) {
-  const { t, money, accountName } = useI18n();
+  const { t, baseMoney, accountName } = useI18n();
   const accountNames = new Map(accounts.map((account) => [account.id, accountName(account)]));
   return (
     <div className="details">
-      <table>
-        <caption>{t("Journal postings · CNY")}</caption>
-        <thead>
-          <tr>
-            <th>{t("Account")}</th>
-            <th>{t("Debit")}</th>
-            <th>{t("Credit")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {lines.map((p) => (
-            <tr key={p.id}>
-              <td>
-                {accountNames.get(p.accountId) ?? p.accountId}
-                {p.origCurrency !== "CNY" && (
-                  <small>
-                    {p.origCurrency} · {t("locked rate")} {p.fxRate}
-                  </small>
-                )}
-              </td>
-              <td>{p.baseAmount > 0 ? money(p.baseAmount) : "—"}</td>
-              <td>{p.baseAmount < 0 ? money(-p.baseAmount) : "—"}</td>
+      <div className="details-table-wrap">
+        <table>
+          <caption>{t("Journal postings · CNY")}</caption>
+          <thead>
+            <tr>
+              <th>{t("Account")}</th>
+              <th>{t("Debit")}</th>
+              <th>{t("Credit")}</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {lines.map((p) => (
+              <tr key={p.id}>
+                <td>
+                  {accountNames.get(p.accountId) ?? p.accountId}
+                  {p.origCurrency !== "CNY" && (
+                    <small>
+                      {p.origCurrency} · {t("locked rate")} {p.fxRate}
+                    </small>
+                  )}
+                </td>
+                <td>{p.baseAmount > 0 ? baseMoney(p.baseAmount) : "—"}</td>
+                <td>{p.baseAmount < 0 ? baseMoney(-p.baseAmount) : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
-export function EntryDescription({ entry }: { entry: Entry }) {
-  const { t } = useI18n();
+
+export function entryDescriptionText(entry: Entry, t: (k: string, v?: string | number) => string) {
   return entry.intentType === "DEPRECIATION" && entry.description.endsWith(" depreciation")
     ? t("{value} depreciation", entry.description.slice(0, -" depreciation".length))
     : entry.description;
+}
+
+export function EntryDescription({ entry }: { entry: Entry }) {
+  const { t } = useI18n();
+  return <>{entryDescriptionText(entry, t)}</>;
+}
+
+function isCustomDescription(text: string, category: string) {
+  const normalized = text.trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized === category.trim().toLowerCase()) return false;
+  return !DEFAULT_DESCRIPTIONS.has(normalized);
 }
 
 export function SettlementRow({ entry, done }: { entry: Entry; done: (msg: Notice) => void }) {
@@ -74,30 +125,24 @@ export function SettlementRow({ entry, done }: { entry: Entry; done: (msg: Notic
   return (
     <>
       <div className="settlement-row">
-        <span>
-          {(entry.spentAmountMinor / 10 ** fraction(entry.spentCurrency)).toLocaleString("en", {
-            minimumFractionDigits: fraction(entry.spentCurrency),
-            maximumFractionDigits: fraction(entry.spentCurrency),
-          })}{" "}
-          {entry.spentCurrency}
+        <span className="estimated-badge">
+          <Clock size={12} />
+          {t("Estimated")}
         </span>
-        {entry.settlementStatus === "ESTIMATED" && (
-          <>
-            <span className="estimated-badge">{t("Estimated")}</span>
-            <button
-              className="secondary"
-              onClick={() => {
-                setError("");
-                setSettle(true);
-              }}
-            >
-              {t("Settle CNY")}
-            </button>
-          </>
-        )}
+        <span>{formatOrig(entry.spentAmountMinor, entry.spentCurrency)}</span>
+        <button
+          type="button"
+          className="secondary settlement-btn"
+          onClick={() => {
+            setError("");
+            setSettle(true);
+          }}
+        >
+          {t("Settle CNY")}
+        </button>
       </div>
       {settle && (
-        <Modal title={t("Settle CNY")} close={() => setSettle(false)}>
+        <Modal title={t("Settle CNY")} close={() => setSettle(false)} preventBackdropClose={busy}>
           <Form
             className="entry-form"
             onSubmit={async (e) => {
@@ -120,10 +165,10 @@ export function SettlementRow({ entry, done }: { entry: Entry; done: (msg: Notic
           >
             <label>
               {t("Bank statement amount (CNY)")}
-              <input autoFocus required type="number" step=".01" min=".01" name="actual" />
+              <input autoFocus required type="number" inputMode="decimal" step=".01" min=".01" name="actual" />
             </label>
             {error && <Alert>{error}</Alert>}
-            <button className="primary" disabled={busy}>
+            <button className="primary full-mobile-btn" disabled={busy}>
               {t("Confirm settlement")}
             </button>
           </Form>
@@ -133,7 +178,15 @@ export function SettlementRow({ entry, done }: { entry: Entry; done: (msg: Notic
   );
 }
 
-function EntryActions({ entry, accounts, done }: { entry: Entry; accounts: Account[]; done: (msg: Notice) => void }) {
+export function EntryActions({
+  entry,
+  accounts,
+  done,
+}: {
+  entry: Entry;
+  accounts: Account[];
+  done: (msg: Notice) => void;
+}) {
   const { t } = useI18n();
   const [mode, setMode] = useState<"edit" | "delete" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -152,127 +205,178 @@ function EntryActions({ entry, accounts, done }: { entry: Entry; accounts: Accou
       setBusy(false);
     }
   }
+  async function toggleBudgetExclusion() {
+    setBusy(true);
+    setError("");
+    try {
+      await api("entries/" + entry.id + "/budget", {
+        method: "PATCH",
+        body: { excludeFromBudget: !entry.excludeFromBudget },
+      });
+      done("Budget flag updated.");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <div className="entry-actions">
       {error && <Alert>{error}</Alert>}
       {mode === "delete" ? (
         <>
-          <button className="secondary" disabled={busy} onClick={() => { setMode(null); setError(""); }}>
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => {
+              setMode(null);
+              setError("");
+            }}
+          >
             {t("Cancel")}
           </button>
-          <button className="secondary delete" disabled={busy} onClick={remove}>{t("Confirm delete")}</button>
+          <button type="button" className="secondary delete" disabled={busy} onClick={remove}>
+            {t("Confirm delete")}
+          </button>
         </>
       ) : (
         <>
-          {entry.sourceIntentJson && entry.intentType !== "ASSET_DISPOSE" && (
-            <button className="secondary" onClick={() => setMode("edit")}>{t("Edit")}</button>
+          {entry.intentType === "EXPENSE" && (
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={toggleBudgetExclusion}
+            >
+              {t(entry.excludeFromBudget ? "Include in daily budget" : "Remove from daily budget")}
+            </button>
           )}
-          <button className="secondary delete" onClick={() => setMode("delete")}>{t("Delete")}</button>
+          {entry.sourceIntentJson && entry.intentType !== "ASSET_DISPOSE" && (
+            <button type="button" className="secondary" onClick={() => setMode("edit")}>
+              {t("Edit")}
+            </button>
+          )}
+          <button type="button" className="secondary delete" onClick={() => setMode("delete")}>
+            {t("Delete")}
+          </button>
         </>
       )}
       {mode === "edit" && (
-        <Modal title={t("Edit entry")} close={() => setMode(null)}>
-          <EntryForm action={entry.intentType} initialEntry={entry} accounts={accounts}
-            done={msg => { setMode(null); done(msg); }} />
+        <Modal title={t("Edit entry")} close={() => setMode(null)} preventBackdropClose>
+          <EntryForm
+            action={entry.intentType}
+            initialEntry={entry}
+            accounts={accounts}
+            done={(msg) => {
+              setMode(null);
+              done(msg);
+            }}
+          />
         </Modal>
       )}
     </div>
   );
 }
 
+export function summarizeEntry(
+  entry: Bootstrap["entries"][number],
+  accountById: Map<string, Account>,
+  accountName: (a: Account) => string,
+  t: (k: string, v?: string | number) => string,
+) {
+  const legs = entry.postings.map((p) => ({ posting: p, acct: accountById.get(p.accountId) }));
+  const labelOf = (acct?: Account, fallback = "") => (acct ? accountName(acct) : fallback);
+
+  if (entry.intentType === "EXPENSE") {
+    const cat = legs.find((l) => l.acct?.subtype === "OPERATING_EXPENSE");
+    const pay = legs.find((l) => l.acct?.subtype !== "OPERATING_EXPENSE" && l.posting.baseAmount < 0);
+    return {
+      category: labelOf(cat?.acct, t(names.EXPENSE)),
+      account: labelOf(pay?.acct),
+      tone: "expense" as const,
+    };
+  }
+  if (entry.intentType === "INCOME") {
+    const cat = legs.find((l) => l.acct?.subtype === "OPERATING_INCOME");
+    const rec = legs.find((l) => l.acct?.subtype !== "OPERATING_INCOME" && l.posting.baseAmount > 0);
+    return {
+      category: labelOf(cat?.acct, t(names.INCOME)),
+      account: labelOf(rec?.acct),
+      tone: "income" as const,
+    };
+  }
+  if (entry.intentType === "TRANSFER") {
+    const from = legs.find((l) => l.posting.baseAmount < 0);
+    const to = legs.find((l) => l.posting.baseAmount > 0);
+    return {
+      category: t(names.TRANSFER),
+      account: from && to ? `${labelOf(from.acct)} → ${labelOf(to.acct)}` : labelOf(from?.acct ?? to?.acct),
+      tone: "neutral" as const,
+    };
+  }
+  if (entry.intentType === "OPENING") {
+    const target = legs.find((l) => l.acct?.subtype !== "OPENING_EQUITY");
+    return {
+      category: t(names.OPENING),
+      account: labelOf(target?.acct),
+      tone: "neutral" as const,
+    };
+  }
+  if (entry.intentType === "DEPRECIATION") {
+    const assetAcct = legs.find((l) => l.acct?.subtype === "FIXED_DEPR");
+    const rawName = labelOf(assetAcct?.acct);
+    return {
+      category: t(names.DEPRECIATION),
+      account: rawName.replace(/ accumulated depreciation$/, ""),
+      tone: "expense" as const,
+    };
+  }
+  const primary = legs.find((l) => l.posting.baseAmount !== 0);
+  return {
+    category: t(names[entry.intentType]),
+    account: labelOf(primary?.acct),
+    tone: "neutral" as const,
+  };
+}
+
 export function Entries({
   entries,
   accounts,
   done,
+  emptyMode = "month",
+  compact = false,
 }: {
   entries: Bootstrap["entries"];
   accounts: Account[];
   done: (msg: Notice) => void;
+  emptyMode?: "month" | "filter";
+  compact?: boolean;
 }) {
   const { t, locale, money, accountName } = useI18n();
   const [open, setOpen] = useState("");
-  if (!entries.length)
+  const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+
+  if (!entries.length) {
     return (
       <div className="empty">
         <div className="empty-icon">
-          <BookOpen size={24} />
+          <BookOpen size={22} />
         </div>
-        <strong>{t("No entries this month")}</strong>
-        <p>{t("Your recorded transactions will appear here.")}</p>
+        <strong>{t(emptyMode === "filter" ? "No matching transactions" : "No entries this month")}</strong>
+        <p>
+          {t(
+            emptyMode === "filter"
+              ? "Try adjusting your search or filters."
+              : "Your recorded transactions will appear here.",
+          )}
+        </p>
       </div>
     );
+  }
 
-  const accountById = new Map(accounts.map((a) => [a.id, a]));
   const dateFmt = new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" });
-  const weekdayFmt = new Intl.DateTimeFormat(locale, { weekday: "long" });
-
-  function formatOrig(minor: number, ccy: string) {
-    const digits = fraction(ccy);
-    return (
-      (minor / 10 ** digits).toLocaleString("en", {
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits,
-      }) +
-      " " +
-      ccy
-    );
-  }
-
-  function summarizeEntry(entry: Bootstrap["entries"][number]) {
-    const legs = entry.postings.map((p) => ({ posting: p, acct: accountById.get(p.accountId) }));
-    const labelOf = (acct?: Account, fallback = "") => (acct ? accountName(acct) : fallback);
-
-    if (entry.intentType === "EXPENSE") {
-      const cat = legs.find((l) => l.acct?.subtype === "OPERATING_EXPENSE");
-      const pay = legs.find((l) => l.acct?.subtype !== "OPERATING_EXPENSE" && l.posting.baseAmount < 0);
-      return {
-        category: labelOf(cat?.acct, t(names.EXPENSE)),
-        account: labelOf(pay?.acct),
-        tone: "expense" as const,
-      };
-    }
-    if (entry.intentType === "INCOME") {
-      const cat = legs.find((l) => l.acct?.subtype === "OPERATING_INCOME");
-      const rec = legs.find((l) => l.acct?.subtype !== "OPERATING_INCOME" && l.posting.baseAmount > 0);
-      return {
-        category: labelOf(cat?.acct, t(names.INCOME)),
-        account: labelOf(rec?.acct),
-        tone: "income" as const,
-      };
-    }
-    if (entry.intentType === "TRANSFER") {
-      const from = legs.find((l) => l.posting.baseAmount < 0);
-      const to = legs.find((l) => l.posting.baseAmount > 0);
-      return {
-        category: t(names.TRANSFER),
-        account: from && to ? `${labelOf(from.acct)} → ${labelOf(to.acct)}` : labelOf(from?.acct ?? to?.acct),
-        tone: "neutral" as const,
-      };
-    }
-    if (entry.intentType === "OPENING") {
-      const target = legs.find((l) => l.acct?.subtype !== "OPENING_EQUITY");
-      return {
-        category: t(names.OPENING),
-        account: labelOf(target?.acct),
-        tone: "neutral" as const,
-      };
-    }
-    if (entry.intentType === "DEPRECIATION") {
-      const assetAcct = legs.find((l) => l.acct?.subtype === "FIXED_DEPR");
-      const rawName = labelOf(assetAcct?.acct);
-      return {
-        category: t(names.DEPRECIATION),
-        account: rawName.replace(/ accumulated depreciation$/, ""),
-        tone: "expense" as const,
-      };
-    }
-    const primary = legs.find((l) => l.posting.baseAmount !== 0);
-    return {
-      category: t(names[entry.intentType]),
-      account: labelOf(primary?.acct),
-      tone: "neutral" as const,
-    };
-  }
+  const weekdayFmt = new Intl.DateTimeFormat(locale, { weekday: "short" });
 
   const groups: { date: string; items: Bootstrap["entries"] }[] = [];
   for (const entry of entries) {
@@ -282,16 +386,18 @@ export function Entries({
   }
 
   return (
-    <div className="tx-list">
-      <div className="tx-columns" aria-hidden="true">
-        <span>{t("Category")}</span>
-        <span className="tx-col-amount">{t("Amount")}</span>
-        <span>{t("Account")}</span>
-        <span>{t("Description")}</span>
-        <span />
-      </div>
+    <div className={compact ? "tx-list tx-list-compact" : "tx-list"}>
+      {!compact && (
+        <div className="tx-columns" aria-hidden="true">
+          <span>{t("Category")}</span>
+          <span className="tx-col-amount">{t("Amount")}</span>
+          <span>{t("Account")}</span>
+          <span>{t("Description")}</span>
+          <span />
+        </div>
+      )}
       {groups.map((group) => {
-        const parsed = new Date(`${group.date}T00:00:00`);
+        const parsed = new Date(`${group.date}T12:00:00Z`);
         return (
           <div className="tx-group" key={group.date}>
             <div className="tx-date-header">
@@ -299,9 +405,7 @@ export function Entries({
               <span className="tx-weekday">{weekdayFmt.format(parsed)}</span>
             </div>
             {group.items.map((entry) => {
-              const cnyTotal = entry.postings
-                .filter((p) => p.baseAmount > 0)
-                .reduce((sum, p) => sum + p.baseAmount, 0);
+              const cnyTotal = entryTotalMinor(entry);
               const foreignPosting = entry.postings.find((p) => p.origCurrency !== "CNY");
               const origLabel =
                 entry.spentCurrency && entry.spentAmountMinor !== null
@@ -309,7 +413,14 @@ export function Entries({
                   : foreignPosting
                     ? formatOrig(Math.abs(foreignPosting.origAmount), foreignPosting.origCurrency)
                     : "";
-              const summary = summarizeEntry(entry);
+              const summary = summarizeEntry(entry, accountById, accountName, t);
+              const desc = entryDescriptionText(entry, t);
+              const hasCustomDesc = isCustomDescription(desc, summary.category);
+              const primaryTitle = hasCustomDesc ? desc : summary.category;
+              const secondaryMeta = hasCustomDesc
+                ? [summary.category, summary.account].filter(Boolean).join(" · ")
+                : summary.account || "—";
+              const isEstimated = entry.settlementStatus === "ESTIMATED";
               const Icon =
                 entry.intentType === "INCOME"
                   ? ArrowDownLeft
@@ -318,37 +429,54 @@ export function Entries({
                     : entry.intentType === "TRANSFER"
                       ? ArrowRightLeft
                       : Layers3;
+              const isOpen = open === entry.id;
+
               return (
                 <div className="entry-row tx-row" key={entry.id}>
                   <button
-                    aria-expanded={open === entry.id}
-                    onClick={() => setOpen(open === entry.id ? "" : entry.id)}
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => setOpen(isOpen ? "" : entry.id)}
                   >
-                    <span className="tx-cat">
-                      <span className="chip-icon">
-                        <Icon size={16} />
-                      </span>
-                      <b>{summary.category}</b>
+                    <span className={`tx-icon tone-${summary.tone}`}>
+                      <Icon size={16} />
                     </span>
+                    <span className="tx-main">
+                      <b className="tx-primary-title">{primaryTitle}</b>
+                      <small className="tx-secondary-meta">{secondaryMeta}</small>
+                    </span>
+                    <span className="tx-desktop-cat">{summary.category}</span>
                     <span className={`entry-amount tx-amount-${summary.tone}`}>
-                      <strong>
-                        {summary.tone === "income" ? "+" : ""}
-                        {money(cnyTotal)}
-                      </strong>
+                      <span className="tx-amount-line">
+                        {entry.excludeFromBudget && (
+                          <span className="oneoff-pill" title={t("One-off / extraordinary")}>
+                            {t("One-off")}
+                          </span>
+                        )}
+                        {isEstimated && (
+                          <span className="estimated-pill" title={t("Pending settlement")}>
+                            {t("Estimated")}
+                          </span>
+                        )}
+                        <strong>
+                          {summary.tone === "income" ? "+" : ""}
+                          {money(cnyTotal)}
+                        </strong>
+                      </span>
                       {origLabel && <small>{origLabel}</small>}
                     </span>
-                    <span className="tx-account">{summary.account || "—"}</span>
-                    <span className="tx-desc">
-                      <EntryDescription entry={entry} />
+                    <span className="tx-desktop-account">{summary.account || "—"}</span>
+                    <span className="tx-desktop-desc">{hasCustomDesc ? desc : "—"}</span>
+                    <span className="tx-chevron">
+                      {isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                     </span>
-                    {open === entry.id ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                   </button>
-                  <SettlementRow entry={entry} done={done} />
-                  {open === entry.id && (
-                    <>
+                  {isEstimated && <SettlementRow entry={entry} done={done} />}
+                  {isOpen && (
+                    <div className="entry-expanded">
                       <PostingTable lines={entry.postings} accounts={accounts} />
                       <EntryActions entry={entry} accounts={accounts} done={done} />
-                    </>
+                    </div>
                   )}
                 </div>
               );
@@ -359,6 +487,266 @@ export function Entries({
     </div>
   );
 }
+
+type LedgerFilter = "ALL" | "EXPENSE" | "INCOME" | "TRANSFER" | "OTHER" | "ESTIMATED" | "ONEOFF";
+
+function monthOptions(selected: string) {
+  const anchor = selected > today().slice(0, 7) ? selected : today().slice(0, 7);
+  const [year, mon] = anchor.split("-").map(Number);
+  const list: string[] = [];
+  for (let i = 0; i < 12; i++) {
+    const total = year * 12 + (mon - 1) - i;
+    const y = Math.floor(total / 12);
+    const m = ((total % 12) + 12) % 12 + 1;
+    list.push(`${y}-${String(m).padStart(2, "0")}`);
+  }
+  return list;
+}
+
+export function LedgerView({
+  data,
+  stale,
+  budget,
+  month,
+  setMonth,
+  done,
+}: {
+  data: Bootstrap;
+  stale?: boolean;
+  budget: number;
+  month: string;
+  setMonth: (m: string) => void;
+  done: (msg: Notice) => void;
+}) {
+  const { t, locale, money, accountName } = useI18n();
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<LedgerFilter>("ALL");
+  const [historyEntries, setHistoryEntries] = useState<Bootstrap["entries"] | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+
+  const { entries, accounts, cashflow } = data;
+  const spend = cashflow.regularSpend;
+  const months = monthOptions(month);
+  const monthFmt = new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", timeZone: "UTC" });
+  const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+
+  const sourceEntries = historyEntries ?? entries;
+  const pendingCount = useMemo(
+    () => sourceEntries.filter((e) => e.settlementStatus === "ESTIMATED").length,
+    [sourceEntries],
+  );
+  const oneOffCount = useMemo(
+    () => sourceEntries.filter((e) => e.excludeFromBudget).length,
+    [sourceEntries],
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return sourceEntries.filter((entry) => {
+      if (filter === "EXPENSE" && entry.intentType !== "EXPENSE") return false;
+      if (filter === "INCOME" && entry.intentType !== "INCOME") return false;
+      if (filter === "TRANSFER" && entry.intentType !== "TRANSFER") return false;
+      if (filter === "ESTIMATED" && entry.settlementStatus !== "ESTIMATED") return false;
+      if (filter === "ONEOFF" && !entry.excludeFromBudget) return false;
+      if (
+        filter === "OTHER" &&
+        ["EXPENSE", "INCOME", "TRANSFER"].includes(entry.intentType)
+      )
+        return false;
+      if (!q) return true;
+      const summary = summarizeEntry(entry, accountById, accountName, t);
+      const hay = [
+        entry.description,
+        summary.category,
+        summary.account,
+        entry.spentCurrency ?? "",
+        entry.entryDate,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [sourceEntries, filter, query, accountById, accountName, t]);
+
+  async function searchHistory() {
+    setHistoryBusy(true);
+    setHistoryError("");
+    try {
+      const all = await api<Bootstrap["entries"]>("entries?limit=200");
+      setHistoryEntries(all);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setHistoryBusy(false);
+    }
+  }
+
+  return (
+    <div className={stale ? "tx-layout is-stale" : "tx-layout"}>
+      <aside className="account-directory tx-month-rail" aria-label={t("Months")}>
+        <dl className="rail-totals">
+          <div>
+            <dt>{t("Monthly budget")}</dt>
+            <dd>{money(spend)}</dd>
+          </div>
+          {budget > 0 && (
+            <div>
+              <dt className={spend > budget ? "over-budget" : undefined}>
+                {t(spend > budget ? "{value} over budget" : "{value} remaining", money(Math.abs(budget - spend)))}
+              </dt>
+              <dd />
+            </div>
+          )}
+          {cashflow.extraordinarySpend > 0 && (
+            <div>
+              <dt>{t("One-off / extraordinary")}</dt>
+              <dd>{money(cashflow.extraordinarySpend)}</dd>
+            </div>
+          )}
+        </dl>
+        <nav className="category-nav">
+          {months.map((m) => (
+            <button
+              key={m}
+              type="button"
+              className="category-link"
+              aria-current={m === month && !historyEntries ? "page" : undefined}
+              onClick={() => {
+                setHistoryEntries(null);
+                setMonth(m);
+              }}
+            >
+              <Calendar size={15} />
+              <span>{monthFmt.format(new Date(`${m}-01T12:00:00Z`))}</span>
+              {m === month && !historyEntries && <strong>{entries.length}</strong>}
+            </button>
+          ))}
+        </nav>
+      </aside>
+      <div className="tx-main-column">
+        <div className="month-summary tx-mobile-summary">
+          <span>
+            {t("Monthly budget")} <strong>{money(spend)}</strong>
+            {cashflow.extraordinarySpend > 0 && (
+              <small className="summary-extra">
+                {" "}· {t("One-off")} {money(cashflow.extraordinarySpend)}
+              </small>
+            )}
+          </span>
+          {budget > 0 && (
+            <span className={spend > budget ? "over-budget" : ""}>
+              {t(spend > budget ? "{value} over budget" : "{value} remaining", money(Math.abs(budget - spend)))}
+            </span>
+          )}
+        </div>
+
+        <div className="ledger-toolbar">
+          <div className="search-field">
+            <Search size={15} />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t("Search this month…")}
+              aria-label={t("Search this month…")}
+            />
+            {query && (
+              <button
+                type="button"
+                className="search-clear"
+                aria-label={t("Cancel")}
+                onClick={() => setQuery("")}
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+          <div className="filter-pills" role="group" aria-label={t("Filter options")}>
+            {(
+              [
+                ["ALL", "All"],
+                ["EXPENSE", "Expense"],
+                ["INCOME", "Income"],
+                ["TRANSFER", "Transfer"],
+                ["OTHER", "Assets & other"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className="filter-pill"
+                aria-pressed={filter === key}
+                onClick={() => setFilter(key)}
+              >
+                {t(label)}
+              </button>
+            ))}
+            {(pendingCount > 0 || filter === "ESTIMATED") && (
+              <button
+                type="button"
+                className="filter-pill filter-pill-warn"
+                aria-pressed={filter === "ESTIMATED"}
+                onClick={() => setFilter(filter === "ESTIMATED" ? "ALL" : "ESTIMATED")}
+              >
+                {t("Pending ({value})", pendingCount)}
+              </button>
+            )}
+            {(oneOffCount > 0 || filter === "ONEOFF") && (
+              <button
+                type="button"
+                className="filter-pill filter-pill-slate"
+                aria-pressed={filter === "ONEOFF"}
+                onClick={() => setFilter(filter === "ONEOFF" ? "ALL" : "ONEOFF")}
+              >
+                {t("One-off ({value})", oneOffCount)}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {historyEntries && (
+          <div className="history-banner">
+            <span>{t("Showing history matches")}</span>
+            <button type="button" className="text-btn" onClick={() => setHistoryEntries(null)}>
+              {t("Back to monthly view")}
+            </button>
+          </div>
+        )}
+        {historyError && <Alert>{historyError}</Alert>}
+
+        <section className="panel activity">
+          <div className="section-heading">
+            <h2>{t("Journal entries")}</h2>
+            <span className="sub">
+              {filtered.length === 1 ? t("1 entry") : t("{value} entries", filtered.length)}
+            </span>
+          </div>
+          <Entries
+            entries={filtered}
+            accounts={accounts}
+            done={done}
+            emptyMode={query.trim() || filter !== "ALL" ? "filter" : "month"}
+          />
+          {!historyEntries && query.trim() && (
+            <div className="history-search-foot">
+              <button
+                type="button"
+                className="secondary"
+                disabled={historyBusy}
+                onClick={searchHistory}
+              >
+                <Search size={14} />
+                {t(historyBusy ? "Loading transactions…" : "Search all history")}
+              </button>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
 export function Comparison({ cash }: { cash: Cashflow }) {
   const { t, money } = useI18n();
   const operatingInflow = cash.operating + cash.operatingSpend;

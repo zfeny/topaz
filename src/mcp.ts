@@ -3,15 +3,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import type { DB } from "./db";
-import { runMonthlyDepreciation } from "./engine/depreciation";
-import { prepareIntent } from "./engine/fx";
-import { postIntent } from "./engine/intents";
-import { getAccrualReport, getBalanceSheet, getCashflowReport } from "./engine/reports";
-import { date, intentSchema, month } from "./inputs";
+import { processDepreciation } from "./engine/depreciation";
+import { guardedIntent, postGuarded } from "./guard";
+import { getAccrualReport, getBalanceSheet, getCashflowReport, getPeriodReport } from "./engine/reports";
+import { date, entryFilters, entryLimit, entryOffset, month } from "./inputs";
 import { listAccounts, listAssets, listEntries } from "./queries";
 
 const result = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }] });
-export async function handleMcp(db: DB, request: Request) {
+export async function handleMcp(db: DB, request: Request, thresholdMinor: number) {
   if (request.method !== "POST")
     return Response.json(
       { jsonrpc: "2.0", id: null, error: { code: -32000, message: "Use POST for stateless MCP" } },
@@ -26,16 +25,22 @@ export async function handleMcp(db: DB, request: Request) {
   server.registerTool(
     "topaz_post_intent",
     {
-      description: "Record a transaction. Amounts are integer minor units. Missing FX rates use the dated quote.",
-      inputSchema: { intent: intentSchema },
+      description:
+        "Record a transaction in integer minor units. Set dryRun=true to preview. Structural intents always need confirmation; an enabled threshold also guards large amounts and manual FX. When requiresConfirm, obtain user approval and send the identical intent with confirm=true and the returned single-use confirmToken within five minutes.",
+      inputSchema: guardedIntent,
     },
-    async ({ intent }) => {
-      await prepareIntent(db, intent);
-      return result(postIntent(db, intent));
+    async input => {
+      const outcome = await postGuarded(db, input, thresholdMinor);
+      return result(outcome.posted ? outcome.entry : outcome);
     },
   );
-  server.registerTool("topaz_list_entries", { description: "List dated journal entries." }, () =>
-    result(listEntries(db)),
+  server.registerTool(
+    "topaz_list_entries",
+    {
+      description: "List journal entries newest first, optionally by account and inclusive date range. Default 50, maximum 200. Advance offset to page.",
+      inputSchema: { ...entryFilters, limit: entryLimit.default(50), offset: entryOffset.optional() },
+    },
+    opts => result(listEntries(db, opts)),
   );
   server.registerTool(
     "topaz_list_assets",
@@ -48,17 +53,19 @@ export async function handleMcp(db: DB, request: Request) {
   server.registerTool(
     "topaz_get_reports",
     {
-      description: "Read a dated CNY report in minor units.",
+      description: "Read a dated CNY report in minor units. Use report='period' for a complete financial statement with reconciled net worth bridge, monthly series, categories, and balance sheet comparison.",
       inputSchema: {
         query: z.discriminatedUnion("report", [
           z.strictObject({ report: z.literal("cashflow"), fromDate: date, toDate: date }),
           z.strictObject({ report: z.literal("accrual"), fromDate: date, toDate: date }),
           z.strictObject({ report: z.literal("balance_sheet"), asOfDate: date }),
+          z.strictObject({ report: z.literal("period"), fromDate: date, toDate: date }),
         ]),
       },
     },
     ({ query }) => {
       if (query.report === "balance_sheet") return result(getBalanceSheet(db, query.asOfDate));
+      if (query.report === "period") return result(getPeriodReport(db, query.fromDate, query.toDate));
       const report = query.report === "accrual" ? getAccrualReport : getCashflowReport;
       return result(report(db, query.fromDate, query.toDate));
     },
@@ -66,10 +73,10 @@ export async function handleMcp(db: DB, request: Request) {
   server.registerTool(
     "topaz_run_depreciation",
     {
-      description: "Post missing monthly depreciation through the specified month.",
-      inputSchema: { yearMonth: month },
+      description: "Post missing monthly depreciation through the specified month. Use dryRun to preview the entries without writing.",
+      inputSchema: z.strictObject({ yearMonth: month, dryRun: z.boolean().optional() }),
     },
-    ({ yearMonth }) => result({ entriesPosted: runMonthlyDepreciation(db, yearMonth) }),
+    ({ yearMonth, dryRun }) => result(processDepreciation(db, yearMonth, dryRun)),
   );
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,

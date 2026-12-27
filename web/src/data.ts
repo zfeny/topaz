@@ -1,7 +1,7 @@
 import { fraction } from "../../src/shared/money";
 import { useEffect, useState } from "react";
 import type { Asset, journalEntries, postings } from "../../src/db/schema";
-import type { getAccrualReport, getBalanceSheet, getCashflowReport } from "../../src/engine/reports";
+import type { getAccrualReport, getBalanceSheet, getCashflowReport, getPeriodReport } from "../../src/engine/reports";
 import type { previewAssetValuation } from "../../src/engine/depreciation";
 import type { listAccounts } from "../../src/queries";
 export { fraction };
@@ -13,18 +13,21 @@ export type ValuedAsset = Asset & { bookValueMinor: number; valuation: ReturnTyp
 export type Cashflow = ReturnType<typeof getCashflowReport>;
 export type Accrual = ReturnType<typeof getAccrualReport>;
 export type Sheet = ReturnType<typeof getBalanceSheet>;
+export type PeriodReportData = ReturnType<typeof getPeriodReport>;
 
 type ApiOptions = { method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE"; body?: unknown };
 // Reserve method and body for options. Wrap payloads containing either key in { body: payload }.
 type PostBody = Record<string, unknown> & { method?: never; body?: never };
 
 export async function api<T>(path: string, input?: ApiOptions | PostBody): Promise<T> {
-  const { method, body }: ApiOptions = input && ("method" in input || "body" in input)
-    ? input
-    : { body: input };
+  const { method, body }: ApiOptions =
+    input && ("method" in input || "body" in input) ? input : { body: input };
   const response = await fetch("/api/" + path, {
     method: method ?? (body === undefined ? "GET" : "POST"),
-    ...(body !== undefined && { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    ...(body !== undefined && {
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   });
   if (!response.ok) {
     const text = await response.text();
@@ -32,18 +35,47 @@ export async function api<T>(path: string, input?: ApiOptions | PostBody): Promi
       throw new Error(text || response.statusText);
     const failure = JSON.parse(text);
     const detail = failure.issues
-      ?.map((issue: { message: string; path: string[] }) =>
-        [issue.path.join("."), issue.message].filter(Boolean).join(" — "),
-      )
+      ?.map((issue: { message: string; path: string[] }) => {
+        const field = issue.path.join(".");
+        if ((field === "amountMinor" || field === "spentAmountMinor") && /greater than 0|>0/i.test(issue.message)) {
+          return "Amount must be greater than 0";
+        }
+        if (field === "targetMarketValueMinor" && />=0/i.test(issue.message)) {
+          return "Market value cannot be negative";
+        }
+        if (field === "proceedsMinor" && />=0/i.test(issue.message)) {
+          return "Sale proceeds cannot be negative";
+        }
+        if (/currency/i.test(field)) {
+          return issue.message;
+        }
+        return issue.message;
+      })
       .join("; ");
-    throw new Error(detail ? failure.error + " — " + detail : failure.error);
+    throw new Error(detail || failure.error);
   }
-  return response.status === 204 ? undefined as T : response.json();
+  return response.status === 204 ? (undefined as T) : response.json();
 }
+
 type Loaded<T> = { data: T; error?: never } | { error: string; data?: never };
-export function useLoad<T>(key: string, load: () => Promise<T>) {
+
+export type LoadState<T> = {
+  data?: T;
+  error?: string;
+  loading: boolean;
+  stale: boolean;
+  loadedKey?: string;
+};
+
+export function useLoad<T>(
+  key: string,
+  load: () => Promise<T>,
+  options: { keepPrevious?: boolean; enabled?: boolean } = {},
+): LoadState<T> {
+  const { keepPrevious = false, enabled = true } = options;
   const [state, setState] = useState<{ key: string; value: Loaded<T> }>();
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     load().then(
       (data) => {
@@ -56,15 +88,56 @@ export function useLoad<T>(key: string, load: () => Promise<T>) {
     return () => {
       active = false;
     };
-  }, [key]);
-  return state?.value;
+  }, [key, enabled]);
+
+  if (!enabled) {
+    return { loading: false, stale: false };
+  }
+  const matched = state?.key === key;
+  if (matched) {
+    return {
+      data: state.value.data,
+      error: state.value.error,
+      loading: false,
+      stale: false,
+      loadedKey: state.key,
+    };
+  }
+  if (keepPrevious && state) {
+    return {
+      data: state.value.data,
+      error: state.value.error,
+      loading: true,
+      stale: true,
+      loadedKey: state.key,
+    };
+  }
+  return { loading: true, stale: Boolean(state), loadedKey: state?.key };
 }
+
 export function today() {
   const d = new Date();
   return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join(
     "-",
   );
 }
+
+export function currentMonth() {
+  return today().slice(0, 7);
+}
+
+export function shiftMonth(month: string, delta: number): string {
+  const [year, mon] = month.split("-").map(Number);
+  const total = year * 12 + (mon - 1) + delta;
+  const y = Math.floor(total / 12);
+  const m = ((total % 12) + 12) % 12 + 1;
+  return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`;
+}
+
+export function isFutureMonth(month: string): boolean {
+  return month > currentMonth();
+}
+
 export function period(month: string) {
   const end = new Date(month + "-01T12:00:00Z");
   end.setUTCMonth(end.getUTCMonth() + 1, 0);
@@ -74,6 +147,7 @@ export function period(month: string) {
     asOf: month === today().slice(0, 7) ? today() : toDate,
   };
 }
+
 export function minorUnits(value: string, currency: string) {
   const digits = fraction(currency);
   if (!/^-?\d+(\.\d+)?$/.test(value)) throw new Error("Enter a valid amount.");
@@ -83,10 +157,12 @@ export function minorUnits(value: string, currency: string) {
   if (!Number.isSafeInteger(minor)) throw new Error("Amount exceeds the supported range.");
   return minor;
 }
+
 export const funds = (a: Account) =>
   !a.isArchived && ["CASH", "CHECKING", "SAVING", "CREDIT", "RECEIVABLE", "INVESTMENT"].includes(a.subtype);
 export const payment = (a: Account) =>
   !a.isArchived && ["CASH", "CHECKING", "SAVING", "CREDIT"].includes(a.subtype);
+
 export const names = {
   EXPENSE: "Expense",
   INCOME: "Income",
@@ -99,9 +175,27 @@ export const names = {
 } as const satisfies Record<Entry["intentType"], import("./i18n").Label>;
 
 export type Bootstrap = {
-  accounts: Account[]; cashflow: Cashflow; accrual: Accrual; balanceSheet: Sheet;
-  entries: (Entry & { postings: Posting[] })[]; assets: ValuedAsset[];
+  accounts: Account[];
+  asOfBalances?: Record<string, number>;
+  asOfOrigBalances?: Record<string, number>;
+  cashflow: Cashflow;
+  accrual: Accrual;
+  balanceSheet: Sheet;
+  entries: (Entry & { postings: Posting[] })[];
+  assets: ValuedAsset[];
 };
+
+export function entryTotalMinor(entry: Bootstrap["entries"][number]) {
+  if (entry.intentType === "ASSET_DISPOSE") {
+    const { receiptAccountId } = JSON.parse(entry.sourceIntentJson);
+    return entry.postings.find((p) => p.accountId === receiptAccountId)!.baseAmount;
+  }
+  if (entry.intentType === "OPENING") {
+    // Opening equity offsets the net carrying value, including accumulated depreciation.
+    return Math.abs(entry.postings.find((p) => p.accountId === "opening-equity")!.baseAmount);
+  }
+  return entry.postings.reduce((sum, p) => sum + Math.max(0, p.baseAmount), 0);
+}
 
 export function walletGroups(accounts: Account[]) {
   const groups = new Map<string, Account[]>();

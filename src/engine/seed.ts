@@ -22,8 +22,13 @@ export function seed(db: DB) {
     ["opening-equity", "Opening Equity", "OPENING_EQUITY"],
     ["unrealized-pnl", "Unrealized PnL", "UNREALIZED_PNL"], ["depreciation-exp", "Depreciation Expense", "DEPRECIATION_EXP"],
     ["disposal-pnl", "Disposal PnL", "DISPOSAL_PNL"], ["income", "Income", "OPERATING_INCOME"],
-    ...["01 Basic", "02 Lifestyle", "03 Health", "04 Leisure", "05 Growth"].map(
-      (name): [string, string, "OPERATING_EXPENSE"] => ["expense-" + name.slice(0, 2), name, "OPERATING_EXPENSE"]),
+    ...([
+      ["expense-01", "Basic"],
+      ["expense-02", "Lifestyle"],
+      ["expense-03", "Health"],
+      ["expense-04", "Leisure"],
+      ["expense-05", "Growth"],
+    ] as const).map(([id, name]): [string, string, "OPERATING_EXPENSE"] => [id, name, "OPERATING_EXPENSE"]),
   ];
   db.insert(accounts).values(chart.map(([id, name, subtype]) => ({
     id, name, rootType: roots[subtype], subtype, currency: "CNY", includeInLiquid: liquidTypes.includes(subtype),
