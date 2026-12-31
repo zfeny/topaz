@@ -1,6 +1,10 @@
 node_modules/
 web/dist/
+web/dist-demo/
+web/dist-mobile/
 .playwright-cli/
+.tmp/
+.wrangler/
 .env*
 *.db
 *.sqlite*
@@ -10,3 +14,10 @@ web/dist/
 coverage/
 snapshot*.json
 topaz-backup-*.json
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/public/
+android/capacitor-cordova-android-plugins/
+android/app/src/main/res/xml/config.xml

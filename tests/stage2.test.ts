@@ -72,20 +72,22 @@ describe("dated FX integration", () => {
         .run();
   });
   afterEach(() => restoreFetch());
-  test("the first hours of May in UTC+7 use the local FX cutoff and only allow completed-month depreciation", async () => {
+  test("the first hours of May in UTC+7 use the local FX cutoff and allow month-start depreciation once the month begins", async () => {
     const prior = process.env.TOPAZ_TZ_OFFSET_HOURS;
     setSystemTime(new Date("2026-04-29T20:00:00Z"));
     try {
       process.env.TOPAZ_TZ_OFFSET_HOURS = "0";
       expect(ledgerDate()).toBe("2026-04-29");
-      expect((await post("/api/assets/run-depreciation", { yearMonth: "2026-04" })).status).toBe(400);
+      expect((await post("/api/assets/run-depreciation", { yearMonth: "2026-04" })).status).toBe(200);
+      expect((await post("/api/assets/run-depreciation", { yearMonth: "2026-05" })).status).toBe(400);
       process.env.TOPAZ_TZ_OFFSET_HOURS = "7";
       expect(ledgerDate()).toBe("2026-04-30");
       expect((await post("/api/assets/run-depreciation", { yearMonth: "2026-04" })).status).toBe(200);
       expect((await post("/api/assets/run-depreciation", { yearMonth: "2026-05" })).status).toBe(400);
       setSystemTime(new Date("2026-04-30T20:00:00Z"));
       expect(ledgerDate()).toBe("2026-05-01");
-      expect((await post("/api/assets/run-depreciation", { yearMonth: "2026-05" })).status).toBe(400);
+      expect((await post("/api/assets/run-depreciation", { yearMonth: "2026-05" })).status).toBe(200);
+      expect((await post("/api/assets/run-depreciation", { yearMonth: "2026-06" })).status).toBe(400);
       const rate = async (day: string) => (await (await app.request("/api/fx/rate?currency=USD&date=" + day)).json()).rate;
       expect(await rate("2026-05-01")).toBe(8);
       expect(await rate("2026-04-30")).toBe(7.125);
@@ -297,7 +299,7 @@ test("SDK client discovers seven tools, posts an asset, values it and reads the 
     const plan = await call("topaz_run_depreciation", { yearMonth: "2026-05", dryRun: true });
     expect(plan.entriesPosted).toBe(0);
     expect(plan.entries).toHaveLength(1);
-    expect(plan.entries[0]).toMatchObject({ entryDate: "2026-05-31", intentType: "DEPRECIATION",
+    expect(plan.entries[0]).toMatchObject({ entryDate: date, intentType: "DEPRECIATION",
       postings: [cny("depreciation-exp", 1000), cny(asset.deprAccountId, -1000)] });
     expect(db.select().from(fixedAssets).get()!.lastDeprMonth).toBeNull();
     db.$client.exec("PRAGMA query_only = OFF");
@@ -860,9 +862,13 @@ test("v0.2.1: server-side settings persist and JSON export/import restores ledge
   expect(updated.status).toBe(200);
   const boot = await (await app.request("/api/bootstrap?month=2026-05&asOfDate=2026-05-31")).json();
   expect(boot.settings).toEqual({
+    baseCurrency: "CNY",
+    baseCurrencyLocked: false,
     monthlyBudgetMinor: 350000,
     defaultPaymentAccountId: "checking",
     defaultDepreciationMethod: "SYD",
+    fxProvider: "EXCHANGERATE_API",
+    fxCustomUrl: "",
   });
 
   await post("/api/intents", { ...expense, paymentAccountId: "cash", description: "Before backup", amountMinor: 4200 });
@@ -969,34 +975,32 @@ test("v0.2.1: CSV preserves signed loss/opening debt and One-off flag; Markdown 
   expect(md).toContain("Pipe \\| Test");
 });
 
-test("v0.2.1: OPENING ASSET in current unfinished month skips unfinished-month depreciation", async () => {
+test("v0.4.0: OPENING ASSET in current month includes month-start depreciation through current month", async () => {
   const now = new Date();
   const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
   const todayIso = `${ym}-${String(now.getUTCDate()).padStart(2, "0")}`;
-  const lastDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
-  if (now.getUTCDate() < lastDay) {
-    const res = await post("/api/intents", {
-      type: "OPENING",
-      kind: "ASSET",
-      entryDate: todayIso,
-      description: "New Laptop",
-      openingMonth: ym,
-      asset: {
-        name: "New Laptop",
-        purchaseDate: `${ym}-01`,
-        purchasePriceMinor: 120000,
-        usefulLifeMonths: 12,
-        salvageValueMinor: 0,
-        deprMethod: "STRAIGHT_LINE",
-      },
-    });
-    expect(res.status).toBe(201);
-    const { assetId } = await res.json();
-    const assets = await (await app.request(`/api/assets?asOfDate=${todayIso}`)).json();
-    const laptop = assets.find((a: { id: string }) => a.id === assetId);
-    expect(laptop.lastDeprMonth).toBeNull();
-    expect(laptop.bookValueMinor).toBe(120000);
-  }
+  const res = await post("/api/intents", {
+    type: "OPENING",
+    kind: "ASSET",
+    entryDate: todayIso,
+    description: "New Laptop",
+    openingMonth: ym,
+    asset: {
+      name: "New Laptop",
+      purchaseDate: `${ym}-01`,
+      purchasePriceMinor: 120000,
+      usefulLifeMonths: 12,
+      salvageValueMinor: 0,
+      deprMethod: "STRAIGHT_LINE",
+    },
+  });
+  expect(res.status).toBe(201);
+  const { assetId } = await res.json();
+  const assets = await (await app.request(`/api/assets?asOfDate=${todayIso}`)).json();
+  const laptop = assets.find((a: { id: string }) => a.id === assetId);
+  expect(laptop.lastDeprMonth).toBe(ym);
+  expect(laptop.bookValueMinor).toBe(110000);
+  expect(laptop.valuation.currentNetValue).toBe(110000);
 });
 
 test("v0.2.2: editing/deleting/backdating historical foreign entries reconciles realized FX without phantom CNY balance", async () => {

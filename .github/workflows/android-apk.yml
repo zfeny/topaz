@@ -1,0 +1,195 @@
+name: Android APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag (e.g. v0.3.2); defaults to v<pkgVersion>.<run_number>"
+        required: false
+        default: ""
+      publish_release:
+        description: "Publish signed APK to GitHub Releases (for Obtainium)"
+        type: boolean
+        required: false
+        default: true
+      run_smoke:
+        description: "Run KVM Android emulator Maestro smoke tests before publishing"
+        type: boolean
+        required: false
+        default: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+          fi
+
+      - name: Resolve version & release tag
+        id: meta
+        run: |
+          PKG_VERSION="$(bun -e "console.log(require('./package.json').version)")"
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v${PKG_VERSION}.${GITHUB_RUN_NUMBER}"
+          fi
+          VERSION_NAME="${TAG#v}"
+          VERSION_CODE="$((10000 + GITHUB_RUN_NUMBER))"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag=${TAG}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck & unit tests
+        run: bun run tsc --noEmit && bun test
+
+      - name: Build mobile web bundle & sync Capacitor Android
+        run: |
+          bun run build:mobile
+          if [ ! -d android ]; then
+            bunx cap add android
+          fi
+          bunx cap sync android
+
+      - name: Build Android APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          chmod +x ./gradlew
+          mkdir -p ../dist
+          OUT_APK="../dist/topaz-${RELEASE_TAG}.apk"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            KEYSTORE_PATH="$RUNNER_TEMP/topaz-release.p12"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            chmod 600 "$KEYSTORE_PATH"
+            ./gradlew assembleRelease \
+              -PtopazVersionCode="$VERSION_CODE" \
+              -PtopazVersionName="$VERSION_NAME" \
+              -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
+              -Pandroid.injected.signing.store.type=PKCS12 \
+              -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+            rm -f "$KEYSTORE_PATH"
+            cp app/build/outputs/apk/release/app-release.apk "$OUT_APK"
+          elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]] || [ "${{ inputs.publish_release }}" = "true" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is required for tagged or published releases; refusing to publish a debug-signed APK."
+            exit 1
+          else
+            ./gradlew assembleDebug \
+              -PtopazVersionCode="$VERSION_CODE" \
+              -PtopazVersionName="$VERSION_NAME"
+            cp app/build/outputs/apk/debug/app-debug.apk "$OUT_APK"
+          fi
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$OUT_APK"
+          fi
+          ./gradlew --stop || true
+          ls -lh "$OUT_APK"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: topaz-android-apk
+          path: dist/topaz-${{ steps.meta.outputs.tag }}.apk
+
+      - name: Prepare KVM & disk space for Android emulator
+        if: github.event_name != 'workflow_dispatch' || inputs.run_smoke != false
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk || true
+          df -h / && free -h && nproc
+
+      - name: Install Maestro CLI
+        if: github.event_name != 'workflow_dispatch' || inputs.run_smoke != false
+        run: |
+          curl -fsSL --retry 3 "https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.14.0/maestro.zip" -o /tmp/maestro.zip
+          unzip -q /tmp/maestro.zip -d /tmp/maestro-dist
+          sudo mv /tmp/maestro-dist/maestro /opt/maestro
+          rm -rf /tmp/maestro.zip /tmp/maestro-dist
+          echo "/opt/maestro/bin" >> "$GITHUB_PATH"
+
+      - name: Run Android emulator smoke tests (Maestro)
+        if: github.event_name != 'workflow_dispatch' || inputs.run_smoke != false
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          MAESTRO_CLI_NO_ANALYTICS: "1"
+          MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: "true"
+        with:
+          api-level: 35
+          target: aosp_atd
+          arch: x86_64
+          profile: pixel_7
+          ram-size: 2048M
+          disk-size: 2048M
+          emulator-boot-timeout: 360
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash scripts/ci-android-smoke.sh "dist/topaz-${RELEASE_TAG}.apk"
+
+      - name: Upload smoke test screenshots & logs
+        if: always() && (github.event_name != 'workflow_dispatch' || inputs.run_smoke != false)
+        uses: actions/upload-artifact@v7
+        with:
+          name: topaz-android-smoke-artifacts
+          path: dist/smoke-artifacts
+          if-no-files-found: ignore
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release != false)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          APK="dist/topaz-${RELEASE_TAG}.apk"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$APK" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$APK" \
+              --target "${{ github.sha }}" \
+              --title "Topaz ${RELEASE_TAG}" \
+              --generate-notes
+          fi

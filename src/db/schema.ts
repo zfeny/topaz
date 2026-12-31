@@ -3,13 +3,15 @@ import { check, index, integer, primaryKey, real, sqliteTable, text, type AnySQL
 import { methods } from "../shared/money";
 
 export { methods };
-export const cardTemplates = ["SINGLE", "GLOBAL_CNY", "MULTI_POCKET"] as const;
+export const cardTemplates = ["SINGLE", "GLOBAL_CNY", "GLOBAL_BASE", "MULTI_POCKET"] as const;
 export const rootTypes = ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE"] as const;
 export const subtypes = ["CASH", "CHECKING", "SAVING", "RECEIVABLE", "INVESTMENT", "FIXED_ORIG", "FIXED_DEPR", "CREDIT", "OPENING_EQUITY", "UNREALIZED_PNL", "DEPRECIATION_EXP", "DISPOSAL_PNL", "OPERATING_INCOME", "OPERATING_EXPENSE"] as const;
 export const intentTypes = ["EXPENSE", "INCOME", "TRANSFER", "ASSET_BUY", "ASSET_DISPOSE", "DEPRECIATION", "INVEST_REVALUE", "OPENING"] as const;
 export const cashflowTypes = ["OPERATING", "CAPEX", "ASSET_DISPOSE_CASH", "INVEST_FLOW", "NON_CASH"] as const;
 export const goalKinds = ["ASSET_PURCHASE", "EXPENSE"] as const;
 export const goalStatuses = ["ACTIVE", "FULFILLED", "CANCELLED"] as const;
+export const subscriptionCycles = ["WEEKLY", "MONTHLY", "QUARTERLY", "SEMIANNUAL", "YEARLY", "CUSTOM_MONTHS"] as const;
+export const subscriptionStatuses = ["TRIAL", "ACTIVE", "PAUSED", "CANCELLED"] as const;
 const statuses = ["ACTIVE", "IDLE", "DISPOSED"] as const;
 const id = () => text("id").primaryKey().$defaultFn(() => crypto.randomUUID());
 const createdAt = () => text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`);
@@ -41,6 +43,7 @@ export const journalEntries = sqliteTable("journal_entries", {
   settlementStatus: text("settlement_status", { enum: ["SETTLED", "ESTIMATED"] }).notNull().default("SETTLED"),
   spentCurrency: text("spent_currency"), spentAmountMinor: integer("spent_amount_minor"),
   excludeFromBudget: integer("exclude_from_budget", { mode: "boolean" }).notNull().default(false),
+  subscriptionId: text("subscription_id"),
   sourceIntentJson: text("source_intent_json").notNull(),
   tags: text().notNull().default("[]"), createdAt: createdAt(),
 }, t => [allowed(t.intentType, intentTypes), allowed(t.cashflowType, cashflowTypes), index("journal_date").on(t.entryDate)]);
@@ -109,7 +112,34 @@ export const savingsGoalEvents = sqliteTable("savings_goal_events", {
   check("integer_delta_minor", sql`typeof(${t.deltaMinor}) = 'integer' and ${t.deltaMinor} != 0 and abs(${t.deltaMinor}) <= 9007199254740991`),
 ]);
 
+export const subscriptions = sqliteTable("subscriptions", {
+  id: id(),
+  name: text().notNull(),
+  amountMinor: minor("amount_minor"),
+  currency: text().notNull(),
+  billingCycle: text("billing_cycle", { enum: subscriptionCycles }).notNull().default("MONTHLY"),
+  cycleMonths: integer("cycle_months").notNull().default(1),
+  nextBillingDate: text("next_billing_date").notNull(),
+  lastBilledDate: text("last_billed_date"),
+  lastBilledEntryId: text("last_billed_entry_id").references(() => journalEntries.id, { onDelete: "set null" }),
+  paymentAccountId: text("payment_account_id").notNull().references(() => accounts.id),
+  expenseAccountId: text("expense_account_id").notNull().references(() => accounts.id),
+  autoPost: integer("auto_post", { mode: "boolean" }).notNull().default(false),
+  isEssential: integer("is_essential", { mode: "boolean" }).notNull().default(false),
+  status: text({ enum: subscriptionStatuses }).notNull().default("ACTIVE"),
+  trialEndDate: text("trial_end_date"),
+  notes: text().notNull().default(""),
+  createdAt: createdAt(),
+}, t => [
+  allowed(t.billingCycle, subscriptionCycles),
+  allowed(t.status, subscriptionStatuses),
+  check("integer_sub_amount_minor", sql`typeof(${t.amountMinor}) = 'integer' and ${t.amountMinor} > 0 and ${t.amountMinor} <= 9007199254740991`),
+  check("positive_cycle_months", sql`typeof(${t.cycleMonths}) = 'integer' and ${t.cycleMonths} >= 1 and ${t.cycleMonths} <= 120`),
+  index("subscriptions_next_billing").on(t.status, t.nextBillingDate),
+]);
+
 export type Account = typeof accounts.$inferSelect;
 export type Asset = typeof fixedAssets.$inferSelect;
 export type SavingsGoal = typeof savingsGoals.$inferSelect;
 export type SavingsGoalEvent = typeof savingsGoalEvents.$inferSelect;
+export type Subscription = typeof subscriptions.$inferSelect;

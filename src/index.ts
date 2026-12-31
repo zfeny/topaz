@@ -4,11 +4,12 @@ import { createApp } from "./app";
 import { resolveAuthToken } from "./auth";
 import { openDatabase } from "./db";
 import { runMonthlyDepreciation } from "./engine/depreciation";
-import { ledgerDate, monthNumber, monthText } from "./engine/domain";
-import { seed } from "./engine/seed";
+import { ledgerDate } from "./engine/domain";
+import { seedMinimalAccounts } from "./engine/seed";
+import { processDueSubscriptions } from "./engine/subscriptions";
 
-function previousMonth() {
-  return monthText(monthNumber(ledgerDate().slice(0, 7)) - 1);
+function currentMonth() {
+  return ledgerDate().slice(0, 7);
 }
 
 const host = process.env.HOST || "127.0.0.1";
@@ -35,7 +36,7 @@ try {
   process.exit(1);
 }
 
-const initialMonth = previousMonth();
+const initialMonth = currentMonth();
 const dbPath = process.env.TOPAZ_DB || "topaz.sqlite";
 const db = openDatabase(dbPath);
 const auth = resolveAuthToken(dbPath);
@@ -52,17 +53,27 @@ if (auth.source === "disabled") {
 if (!existsSync(resolve(import.meta.dir, "../web/dist/index.html"))) {
   console.warn("[topaz] Warning: web/dist/index.html not found. Run `bun run build` before serving the web UI.");
 }
-const app = createApp(db, { authToken: auth.token });
-seed(db);
+const enableMcp = !["0", "false", "no", "off"].includes((process.env.TOPAZ_ENABLE_MCP || "true").trim().toLowerCase());
+if (!enableMcp) {
+  console.log("[topaz] MCP endpoint disabled via TOPAZ_ENABLE_MCP");
+}
+const app = createApp(db, { authToken: auth.token, enableMcp });
+seedMinimalAccounts(db);
 runMonthlyDepreciation(db, initialMonth);
+void processDueSubscriptions(db, ledgerDate()).catch((err) => {
+  console.error("Startup due subscription processing failed:", err);
+});
 appHandler = app.fetch;
 
 const deprTimer = setInterval(() => {
   try {
-    runMonthlyDepreciation(db, previousMonth());
+    runMonthlyDepreciation(db, currentMonth());
   } catch (err) {
     console.error("Scheduled monthly depreciation failed:", err);
   }
+  void processDueSubscriptions(db, ledgerDate()).catch((err) => {
+    console.error("Scheduled due subscription processing failed:", err);
+  });
 }, 6 * 3600_000);
 console.log(`[topaz] Listening on http://${host}:${port}`);
 

@@ -1,12 +1,26 @@
 import { eq } from "drizzle-orm";
 import type { DB } from "../db";
-import { accounts, fixedAssets } from "../db/schema";
+import { accounts, appSettings, fixedAssets } from "../db/schema";
 
-import { DomainError, requireThat } from "../shared/money";
+import { DomainError, isValidCurrency, requireThat } from "../shared/money";
 export { DomainError, requireThat, integer, exact } from "../shared/money";
 export class NotFound extends DomainError {}
+export function getBaseCurrency(db: DB): string {
+  const saved = db
+    .select({ value: appSettings.value })
+    .from(appSettings)
+    .where(eq(appSettings.key, "base_currency"))
+    .get()?.value?.trim().toUpperCase();
+  if (saved && isValidCurrency(saved)) return saved;
+  const env = typeof process !== "undefined" && process.env ? process.env.TOPAZ_BASE_CURRENCY?.trim().toUpperCase() : undefined;
+  if (env && isValidCurrency(env)) return env;
+  return "CNY";
+}
 export function ledgerDate(now = Date.now()) {
-  const offset = process.env.TOPAZ_TZ_OFFSET_HOURS ?? "0";
+  const env = typeof process !== "undefined" && process.env ? process.env : undefined;
+  const offset = env
+    ? (env.TOPAZ_TZ_OFFSET_HOURS ?? "0")
+    : String(-new Date(now).getTimezoneOffset() / 60);
   const hours = Number(offset);
   requireThat(offset.trim() && Number.isFinite(hours) && Math.abs(hours) <= 14,
     "TOPAZ_TZ_OFFSET_HOURS must be a number between -14 and 14");

@@ -6,7 +6,7 @@ export const name = z.string().trim().min(1);
 const rate = z.number().positive().optional(), money = { amountMinor: z.int().positive(), fxRate: rate };
 const spend = { actualBaseAmountMinor: z.int().positive().optional(), amountMinor: z.int().positive().optional(), fxRate: rate, spentCurrency: z.string().regex(/^[A-Z]{3}$/).optional(), spentAmountMinor: z.int().positive().optional() };
 function validSpend(input: { actualBaseAmountMinor?: number; amountMinor?: number; spentCurrency?: string; spentAmountMinor?: number; fxRate?: number }) {
-  if (input.actualBaseAmountMinor !== undefined && (!input.spentCurrency || input.spentCurrency === "CNY")) return false;
+  if (input.actualBaseAmountMinor !== undefined && !input.spentCurrency) return false;
   if (input.spentCurrency === undefined) return input.spentAmountMinor === undefined && input.amountMinor !== undefined;
   return input.spentAmountMinor !== undefined && input.amountMinor === undefined && input.fxRate === undefined;
 }

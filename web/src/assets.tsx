@@ -142,6 +142,7 @@ function AssetDetailModal({
             )}
           </svg>
         </div>
+        <div className="mobile-scroll-hint">{t("Swipe horizontally to see more")}</div>
         <div className="asset-schedule-wrap">
           <table className="asset-schedule-table">
             <thead>

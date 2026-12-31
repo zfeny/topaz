@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { api, minorUnits, type Account } from "./data";
+import { api, type Account } from "./data";
 import { useI18n } from "./i18n";
-import { Alert, Form, Modal } from "./ui";
+import { Alert, Form, Modal, Select } from "./ui";
 
 const roles = {
   CASH: "Cash",
@@ -11,7 +11,7 @@ const roles = {
   RECEIVABLE: "Receivable",
   INVESTMENT: "Investment",
   OPERATING_EXPENSE: "Expenses",
-  OPERATING_INCOME: "Income",
+  OPERATING_INCOME: "Income categories",
 } as const;
 
 const COMMON_CURRENCIES = [
@@ -46,13 +46,14 @@ export function AddAccount({
   close: () => void;
   done: (createdIds?: string[], isCategory?: boolean) => void;
 }) {
-  const { t, accountName } = useI18n();
+  const { t, accountName, baseCurrency } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [preset, setPreset] = useState("SINGLE");
   const [subtype, setSubtype] = useState(defaultSubtype);
   const [parentId, setParentId] = useState("");
   const [includeInLiquid, setIncludeInLiquid] = useState(true);
+  const currencyOptions = [...new Set([baseCurrency, ...COMMON_CURRENCIES])];
 
   const isCategory = subtype === "OPERATING_EXPENSE" || subtype === "OPERATING_INCOME";
   const effectivePreset = isCategory ? "SINGLE" : preset;
@@ -63,7 +64,7 @@ export function AddAccount({
     : [];
 
   return (
-    <Modal title={t(isCategory ? "Add category" : "Add Card / Account")} close={close} preventBackdropClose={busy}>
+    <Modal title={t(isCategory ? "Add category" : "Add Card / Account")} close={close} preventBackdropClose={busy} preventBackClose={busy}>
       <Form
         className="entry-form"
         onSubmit={async (e) => {
@@ -78,14 +79,14 @@ export function AddAccount({
               ...(isCategory && parentId ? { parentId } : {}),
               ...(canToggleLiquid ? { includeInLiquid } : {}),
               ...(isCategory
-                ? { cardTemplate: "SINGLE", currency: "CNY" }
+                ? { cardTemplate: "SINGLE", currency: baseCurrency }
                 : global
                   ? {
-                      cardTemplate: "GLOBAL_CNY",
-                      currency: "CNY",
+                      cardTemplate: "GLOBAL_BASE",
+                      currency: baseCurrency,
                       fxMarkupBps:
                         effectivePreset === "CUSTOM"
-                          ? minorUnits(String(fields.get("markup")), "CNY")
+                          ? Math.round(Number(fields.get("markup")) * 100)
                           : effectivePreset === "STANDARD"
                             ? 150
                             : 0,
@@ -113,11 +114,11 @@ export function AddAccount({
       >
         <label>
           {t("Account type")}
-          <select
+          <Select
             name="subtype"
             value={subtype}
-            onChange={(e) => {
-              const next = e.target.value;
+            ariaLabel={t("Account type")}
+            onChange={(next) => {
               setSubtype(next);
               setParentId("");
               if (next === "OPERATING_EXPENSE" || next === "OPERATING_INCOME") {
@@ -126,34 +127,33 @@ export function AddAccount({
                 setPreset("SINGLE");
               }
             }}
-          >
-            {Object.entries(roles).map(([key, label]) => (
-              <option key={key} value={key}>
-                {t(label)}
-              </option>
-            ))}
-          </select>
+            options={Object.entries(roles).map(([key, label]) => ({
+              value: key,
+              label: t(label),
+            }))}
+          />
         </label>
         {!isCategory && (
           <label>
             {t("Template")}
-            <select
+            <Select
               value={preset}
-              onChange={(e) => {
-                const next = e.target.value;
+              ariaLabel={t("Template")}
+              onChange={(next) => {
                 setPreset(next);
                 const nextGlobal = ["NO_MARKUP", "STANDARD", "CUSTOM"].includes(next);
                 if (nextGlobal && !["CREDIT", "CHECKING", "CASH", "SAVING"].includes(subtype)) {
                   setSubtype("CREDIT");
                 }
               }}
-            >
-              <option value="SINGLE">{t("Single Currency")}</option>
-              <option value="NO_MARKUP">{t("Global Card (Original CCY + CNY Settlement)")}</option>
-              <option value="STANDARD">{t("Global CNY Card · Standard Foreign (1.5%)")}</option>
-              <option value="CUSTOM">{t("Global CNY Card · Custom markup")}</option>
-              <option value="MULTI_POCKET">{t("Multi-Currency Wallet")}</option>
-            </select>
+              options={[
+                { value: "SINGLE", label: t("Single Currency") },
+                { value: "NO_MARKUP", label: t("Global Card (Original CCY + {value} Settlement)", baseCurrency) },
+                { value: "STANDARD", label: t("Global {value} Card · Standard Foreign (1.5%)", baseCurrency) },
+                { value: "CUSTOM", label: t("Global {value} Card · Custom markup", baseCurrency) },
+                { value: "MULTI_POCKET", label: t("Multi-Currency Wallet") },
+              ]}
+            />
           </label>
         )}
         <label>
@@ -163,14 +163,16 @@ export function AddAccount({
         {isCategory && (
           <label>
             {t("Parent category")}
-            <select name="parentId" value={parentId} onChange={(e) => setParentId(e.target.value)}>
-              <option value="">{t("None (top-level)")}</option>
-              {parentCandidates.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {accountName(p)}
-                </option>
-              ))}
-            </select>
+            <Select
+              name="parentId"
+              value={parentId}
+              onChange={setParentId}
+              ariaLabel={t("Parent category")}
+              options={[
+                { value: "", label: t("None (top-level)") },
+                ...parentCandidates.map((p) => ({ value: p.id, label: accountName(p) })),
+              ]}
+            />
           </label>
         )}
         {canToggleLiquid && (
@@ -198,13 +200,12 @@ export function AddAccount({
         {!isCategory && effectivePreset === "SINGLE" && (
           <label>
             {t("Account currency")}
-            <select name="currency" defaultValue="CNY">
-              {COMMON_CURRENCIES.map((code) => (
-                <option key={code} value={code}>
-                  {code}
-                </option>
-              ))}
-            </select>
+            <Select
+              name="currency"
+              defaultValue={baseCurrency}
+              ariaLabel={t("Account currency")}
+              options={currencyOptions.map((code) => ({ value: code, label: code }))}
+            />
           </label>
         )}
         {error && <Alert>{error}</Alert>}

@@ -7,6 +7,8 @@ services:
       - HOST=0.0.0.0
       - PORT=10412
       - TOPAZ_DB=/data/topaz.sqlite
+      # Optional base currency on an empty ledger (defaults to CNY, e.g. USD / EUR / JPY)
+      # - TOPAZ_BASE_CURRENCY=USD
       # Set your own fixed token or leave unset to auto-generate /data/topaz.sqlite.auth-token
       # - TOPAZ_AUTH_TOKEN=change-me
       # - TOPAZ_TZ_OFFSET_HOURS=8

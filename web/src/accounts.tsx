@@ -32,10 +32,10 @@ import {
   type AccountEntry,
   type Bootstrap,
 } from "./data";
-import { useI18n, type Label, type Notice } from "./i18n";
+import { currencySymbol, useI18n, type Label, type Notice } from "./i18n";
 import { EntryActions, EntryDescription, PostingTable, SettlementRow } from "./ledger";
 import type { NavigateOptions } from "./nav";
-import { Alert, Form, Modal } from "./ui";
+import { Alert, Form, Modal, Select } from "./ui";
 
 const groups = {
   Cash: Banknote,
@@ -68,6 +68,9 @@ const roles: Record<Account["subtype"], Group> = {
 };
 const financial: Group[] = ["Cash", "Checking", "Saving", "Credit cards", "Receivable", "Investment"];
 const categoryGroups: Group[] = ["Expenses", "Income"];
+function groupLabel(group: Group): Label {
+  return group === "Income" ? "Income categories" : group;
+}
 const subtypeForGroup: Partial<Record<Group, Account["subtype"]>> = {
   Cash: "CASH",
   Checking: "CHECKING",
@@ -78,11 +81,17 @@ const subtypeForGroup: Partial<Record<Group, Account["subtype"]>> = {
   Expenses: "OPERATING_EXPENSE",
   Income: "OPERATING_INCOME",
 };
-const templates = {
-  SINGLE: "Single currency",
-  GLOBAL_CNY: "Global CNY card",
-  MULTI_POCKET: "Multi-currency wallet",
-};
+function templateLabel(
+  cardTemplate: Account["cardTemplate"],
+  baseCurrency: string,
+  t: (k: string, v?: string | number) => string,
+) {
+  if (cardTemplate === "GLOBAL_BASE" || cardTemplate === "GLOBAL_CNY") {
+    return t("Global {value} card", baseCurrency);
+  }
+  if (cardTemplate === "MULTI_POCKET") return t("Multi-currency wallet");
+  return t("Single currency");
+}
 const categoryUrl = (group: Group) =>
   group === "Fixed assets" ? "/accounts?tab=assets" : "/accounts?" + new URLSearchParams({ group });
 const entryUrlFor = (account: Account) => "/entry?" + new URLSearchParams({ accountId: account.id });
@@ -99,7 +108,7 @@ export function Amount({
   currency: string;
   signed?: boolean;
 }) {
-  const { locale } = useI18n();
+  const { locale, baseCurrency } = useI18n();
   const digits = fraction(currency);
   const units = BigInt(minor);
   const magnitude = units < 0n ? -units : units;
@@ -107,13 +116,14 @@ export function Amount({
   const whole = (magnitude / scale).toLocaleString(locale);
   const decimal = digits ? "." + String(magnitude % scale).padStart(digits, "0") : "";
   const sign = units < 0n ? "-" : signed && units > 0n ? "+" : "";
+  const isBase = currency === baseCurrency;
   return (
     <>
       {sign}
-      {currency === "CNY" && "¥"}
+      {isBase && currencySymbol(currency)}
       {whole}
       {decimal}
-      {currency !== "CNY" && " " + currency}
+      {!isBase && " " + currency}
     </>
   );
 }
@@ -195,10 +205,11 @@ export function AccountsWorkspace({
   goBack,
   done,
 }: WorkspaceProps) {
-  const { t, date, money } = useI18n();
+  const { t, locale, date, money, accountName } = useI18n();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Account>();
   const [filterOpen, setFilterOpen] = useState(false);
+  const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
   const stickyAnchorRef = useRef<HTMLDivElement>(null);
   const filterWrapRef = useRef<HTMLDivElement>(null);
 
@@ -233,7 +244,7 @@ export function AccountsWorkspace({
   const stickyNavOpts = (): NavigateOptions => {
     const anchor = stickyAnchorRef.current;
     if (!anchor) return { replace: true, scroll: "preserve" };
-    const topbarH = desktop ? 0 : 52;
+    const topbarH = desktop ? 0 : (document.querySelector(".topbar")?.getBoundingClientRect().height ?? 52);
     const anchorY = anchor.getBoundingClientRect().top + window.scrollY - topbarH;
     return { replace: true, scroll: "sticky", stickyTop: Math.max(0, Math.round(anchorY)) };
   };
@@ -396,33 +407,82 @@ export function AccountsWorkspace({
       );
     }
     if (isCategoryView(group)) {
+      const rowIds = new Set(rawRows.map((a) => a.id));
       const parents = rawRows
-        .filter((a) => !a.parentId || !rawRows.some((p) => p.id === a.parentId))
-        .sort((a, b) => a.name.localeCompare(b.name));
+        .filter((a) => !a.parentId || !rowIds.has(a.parentId))
+        .sort((a, b) => accountName(a).localeCompare(accountName(b), locale));
       const childrenByParent = new Map<string, Account[]>();
       for (const a of rawRows) {
-        if (!a.parentId) continue;
+        if (!a.parentId || !rowIds.has(a.parentId)) continue;
         const list = childrenByParent.get(a.parentId) ?? [];
         list.push(a);
         childrenByParent.set(a.parentId, list);
       }
-      const ordered: Account[] = [];
-      for (const parent of parents) {
-        ordered.push(parent);
-        const kids = (childrenByParent.get(parent.id) ?? []).sort((a, b) => a.name.localeCompare(b.name));
-        ordered.push(...kids);
-      }
+      const collectDescendants = (rootId: string): Account[] => {
+        const result: Account[] = [];
+        const visited = new Set<string>([rootId]);
+        const walk = (pid: string) => {
+          const kids = (childrenByParent.get(pid) ?? [])
+            .slice()
+            .sort((a, b) => accountName(a).localeCompare(accountName(b), locale));
+          for (const child of kids) {
+            if (visited.has(child.id)) continue;
+            visited.add(child.id);
+            result.push(child);
+            walk(child.id);
+          }
+        };
+        walk(rootId);
+        return result;
+      };
+      const trees = parents.map((parent) => ({
+        parent,
+        children: collectDescendants(parent.id),
+      }));
+      const expandable = trees.filter((item) => item.children.length > 0);
+      const allExpanded =
+        expandable.length > 0 && expandable.every((item) => Boolean(expandedCategories[item.parent.id]));
+
       return (
-        <div className="account-card-list">
-          {ordered.map((cat) => (
-            <AccountCard
-              key={cat.id}
-              account={cat}
-              parentName={cat.parentId ? accountById.get(cat.parentId)?.name : undefined}
-              go={go}
-              onEdit={setEditing}
-            />
-          ))}
+        <div className="category-tree-wrap">
+          {expandable.length > 0 && (
+            <div className="category-tree-toolbar">
+              <button
+                type="button"
+                className="text-btn"
+                onClick={() =>
+                  setExpandedCategories((prev) => {
+                    const next = { ...prev };
+                    for (const item of expandable) {
+                      next[item.parent.id] = !allExpanded;
+                    }
+                    return next;
+                  })
+                }
+              >
+                {t(allExpanded ? "Collapse all" : "Expand all")}
+              </button>
+            </div>
+          )}
+          <div className="account-card-list category-tree-list">
+            {trees.map(({ parent, children }) => (
+              <CategoryGroupCard
+                key={parent.id}
+                parent={parent}
+                childrenList={children}
+                expanded={Boolean(expandedCategories[parent.id])}
+                onToggle={() =>
+                  setExpandedCategories((prev) => ({
+                    ...prev,
+                    [parent.id]: !prev[parent.id],
+                  }))
+                }
+                accountById={accountById}
+                go={go}
+                onEdit={setEditing}
+              />
+            ))}
+          </div>
         </div>
       );
     }
@@ -453,6 +513,23 @@ export function AccountsWorkspace({
       </div>
     );
   };
+
+  const hasFinancialAccounts = financial.some((g) => allByGroup.has(g));
+  const emptyFinancialAccounts = (
+    <div className="panel empty accounts-empty-card">
+      <div className="accounts-empty-icon">
+        <Wallet size={22} />
+      </div>
+      <strong>{t("No accounts yet")}</strong>
+      <p className="sub">
+        {t("Add your first bank card, cash wallet, credit card, or investment account to start tracking.")}
+      </p>
+      <button type="button" className="primary" onClick={() => setAdding(true)}>
+        <Plus size={15} />
+        {t("Add Card / Account")}
+      </button>
+    </div>
+  );
 
   // Mobile category selection respects ?group=... deep link when present.
   const mobileAllowedGroups: Group[] = [...financial, ...categoryGroups];
@@ -543,17 +620,20 @@ export function AccountsWorkspace({
                     aria-current={desktopCategory === group ? "page" : undefined}
                   >
                     <Icon size={16} />
-                    <span>{t(group)}</span>
+                    <span>{t(groupLabel(group))}</span>
                     <strong className="category-count">{count}</strong>
                   </AccountLink>
                 );
               })}
             </nav>
           </section>
-          <section className="category-pane" aria-label={t(desktopCategory === "ALL" ? "All accounts" : desktopCategory)}>
+          <section
+            className="category-pane"
+            aria-label={t(desktopCategory === "ALL" ? "All accounts" : groupLabel(desktopCategory))}
+          >
             <header className="category-header">
               <div>
-                <h2>{t(desktopCategory === "ALL" ? "All accounts" : desktopCategory)}</h2>
+                <h2>{t(desktopCategory === "ALL" ? "All accounts" : groupLabel(desktopCategory))}</h2>
                 <p>
                   {isCategoryView(desktopCategory) ? (
                     <span>{t("{value} categories", (filteredByGroup.get(desktopCategory as Group) ?? []).length)}</span>
@@ -598,27 +678,31 @@ export function AccountsWorkspace({
             ) : desktopCategory === "Fixed assets" ? (
               assetsView
             ) : desktopCategory === "ALL" ? (
-              <div className="mobile-groups-stack">
-                {financial
-                  .filter((g) => allByGroup.has(g))
-                  .map((group) => {
-                    const Icon = groups[group];
-                    return (
-                      <section key={group} className="mobile-group-section">
-                        <header className="mobile-group-head">
-                          <div className="mobile-group-title">
-                            <span className="group-icon">
-                              <Icon size={15} />
-                            </span>
-                            <h3>{t(group)}</h3>
-                          </div>
-                          <strong>{money(subtotal(group))}</strong>
-                        </header>
-                        {renderGroupCards(group)}
-                      </section>
-                    );
-                  })}
-              </div>
+              !hasFinancialAccounts ? (
+                emptyFinancialAccounts
+              ) : (
+                <div className="mobile-groups-stack">
+                  {financial
+                    .filter((g) => allByGroup.has(g))
+                    .map((group) => {
+                      const Icon = groups[group];
+                      return (
+                        <section key={group} className="mobile-group-section">
+                          <header className="mobile-group-head">
+                            <div className="mobile-group-title">
+                              <span className="group-icon">
+                                <Icon size={15} />
+                              </span>
+                              <h3>{t(group)}</h3>
+                            </div>
+                            <strong>{money(subtotal(group))}</strong>
+                          </header>
+                          {renderGroupCards(group)}
+                        </section>
+                      );
+                    })}
+                </div>
+              )
             ) : (
               renderGroupCards(desktopCategory)
             )}
@@ -745,10 +829,12 @@ export function AccountsWorkspace({
                       if (requestedGroup) go("/accounts", stickyNavOpts());
                     }}
                   >
-                    {t(g)}
+                    {t(groupLabel(g))}
                   </button>
                 ))}
               </div>
+
+              {effectiveMobileCategory === "ALL" && !hasFinancialAccounts && emptyFinancialAccounts}
 
               {mobileGroupsToShow.map((group) => {
                 const Icon = groups[group];
@@ -761,7 +847,7 @@ export function AccountsWorkspace({
                         <span className="group-icon">
                           <Icon size={15} />
                         </span>
-                        <h3>{t(group)}</h3>
+                        <h3>{t(groupLabel(group))}</h3>
                       </span>
                       <strong>
                         {isCategoryView(group)
@@ -908,7 +994,7 @@ function BankGroupCard({
   go: GoFn;
   onEdit: (account: Account) => void;
 }) {
-  const { t, money, accountName } = useI18n();
+  const { t, money, accountName, baseCurrency } = useI18n();
   const Icon = groups[category];
   const activeAccount = accounts.find((a) => a.id === activeId);
   const effectiveActiveId = activeAccount ? activeAccount.id : "all";
@@ -926,7 +1012,7 @@ function BankGroupCard({
             <h3>{title}</h3>
             <span className="ccy">{currencies}</span>
             {activeAccount && activeAccount.cardTemplate !== "SINGLE" && (
-              <span className="template-badge">{t(templates[activeAccount.cardTemplate])}</span>
+              <span className="template-badge">{templateLabel(activeAccount.cardTemplate, baseCurrency, t)}</span>
             )}
             {activeAccount &&
               ["CASH", "CHECKING", "SAVING", "CREDIT"].includes(activeAccount.subtype) &&
@@ -999,9 +1085,10 @@ function BankGroupCard({
             <strong>
               <Amount minor={activeAccount.origBalanceMinor} currency={activeAccount.currency} />
             </strong>
-            {activeAccount.currency !== "CNY" && (
+            {activeAccount.currency !== baseCurrency && (
               <small>
-                {t("Booked CNY equivalent")} · <Amount minor={activeAccount.baseBalanceMinor} currency="CNY" />
+                {t("Booked {value} equivalent", baseCurrency)} ·{" "}
+                <Amount minor={activeAccount.baseBalanceMinor} currency={baseCurrency} />
               </small>
             )}
           </div>
@@ -1029,9 +1116,9 @@ function BankGroupCard({
                   <b>
                     <Amount minor={account.origBalanceMinor} currency={account.currency} />
                   </b>
-                  {account.currency !== "CNY" && (
+                  {account.currency !== baseCurrency && (
                     <small>
-                      <Amount minor={account.baseBalanceMinor} currency="CNY" />
+                      <Amount minor={account.baseBalanceMinor} currency={baseCurrency} />
                     </small>
                   )}
                 </span>
@@ -1053,6 +1140,162 @@ function BankGroupCard({
   );
 }
 
+function CategoryGroupCard({
+  parent,
+  childrenList,
+  expanded,
+  onToggle,
+  accountById,
+  go,
+  onEdit,
+}: {
+  parent: Account;
+  childrenList: Account[];
+  expanded: boolean;
+  onToggle: () => void;
+  accountById: Map<string, Account>;
+  go: GoFn;
+  onEdit: (account: Account) => void;
+}) {
+  const { t, accountName } = useI18n();
+  const Icon = groups[roles[parent.subtype]];
+  const hasChildren = childrenList.length > 0;
+
+  if (!hasChildren) {
+    return (
+      <article className="panel category-tree-card is-leaf">
+        <div className="category-tree-head-row">
+          <AccountLink
+            className="category-tree-leaf-link"
+            href={accountLedgerUrl(parent.id)}
+            go={go}
+            navOptions={{ scroll: "top" }}
+          >
+            <span className="card-account-icon category-tree-icon">
+              <Icon size={17} />
+            </span>
+            <span className="category-tree-title-wrap">
+              <strong>{accountName(parent)}</strong>
+              {parent.isArchived && <span className="ccy">{t("Archived")}</span>}
+            </span>
+            <ChevronRight size={15} className="pocket-chevron" />
+          </AccountLink>
+          <div className="category-row-actions">
+            {canAddEntry(parent) && (
+              <AccountLink
+                className="icon-btn pocket-edit-btn desktop-only-action"
+                href={entryUrlFor(parent)}
+                go={go}
+                navOptions={{ scroll: "top" }}
+                aria-label={`${accountName(parent)} ${t("Add entry")}`}
+              >
+                <Plus size={14} />
+              </AccountLink>
+            )}
+            <button
+              type="button"
+              className="icon-btn pocket-edit-btn"
+              aria-label={`${accountName(parent)} ${t("Settings")}`}
+              onClick={() => onEdit(parent)}
+            >
+              <SlidersHorizontal size={14} />
+            </button>
+          </div>
+        </div>
+      </article>
+    );
+  }
+
+  return (
+    <article className="panel category-tree-card">
+      <div className="category-tree-head-row">
+        <button
+          type="button"
+          className="category-tree-toggle"
+          aria-expanded={expanded}
+          onClick={onToggle}
+        >
+          <span className="category-tree-chevron" aria-hidden="true">
+            {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          </span>
+          <span className="card-account-icon category-tree-icon">
+            <Icon size={17} />
+          </span>
+          <span className="category-tree-title-wrap">
+            <strong>{accountName(parent)}</strong>
+            <span className="ccy">{childrenList.length}</span>
+            {parent.isArchived && <span className="ccy">{t("Archived")}</span>}
+          </span>
+        </button>
+        <div className="category-row-actions">
+          <AccountLink
+            className="icon-btn pocket-edit-btn"
+            href={accountLedgerUrl(parent.id)}
+            go={go}
+            navOptions={{ scroll: "top" }}
+            aria-label={`${accountName(parent)} ${t("Transactions")}`}
+          >
+            <BookOpen size={14} />
+          </AccountLink>
+          <button
+            type="button"
+            className="icon-btn pocket-edit-btn"
+            aria-label={`${accountName(parent)} ${t("Settings")}`}
+            onClick={() => onEdit(parent)}
+          >
+            <SlidersHorizontal size={14} />
+          </button>
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="pocket-list category-children-list">
+          {childrenList.map((child) => {
+            const directParent =
+              child.parentId && child.parentId !== parent.id ? accountById.get(child.parentId) : undefined;
+            return (
+              <div className="pocket-row category-child-row" key={child.id}>
+                <AccountLink
+                  className="pocket-row-link"
+                  href={accountLedgerUrl(child.id)}
+                  go={go}
+                  navOptions={{ scroll: "top" }}
+                >
+                  <span className="pocket-row-main">
+                    <span className="pocket-row-name">{accountName(child)}</span>
+                    {directParent && <span className="template-badge">{accountName(directParent)}</span>}
+                    {child.isArchived && <span className="ccy">{t("Archived")}</span>}
+                  </span>
+                  <ChevronRight size={15} className="pocket-chevron" />
+                </AccountLink>
+                {canAddEntry(child) && (
+                  <AccountLink
+                    className="icon-btn pocket-edit-btn desktop-only-action"
+                    href={entryUrlFor(child)}
+                    go={go}
+                    navOptions={{ scroll: "top" }}
+                    aria-label={`${accountName(child)} ${t("Add entry")}`}
+                  >
+                    <Plus size={14} />
+                  </AccountLink>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn pocket-edit-btn"
+                  aria-label={`${accountName(child)} ${t("Settings")}`}
+                  onClick={() => onEdit(child)}
+                >
+                  <SlidersHorizontal size={14} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </article>
+  );
+}
+
 function AccountCard({
   account,
   parentName,
@@ -1064,7 +1307,7 @@ function AccountCard({
   go: GoFn;
   onEdit: (account: Account) => void;
 }) {
-  const { t, accountName } = useI18n();
+  const { t, accountName, baseCurrency } = useI18n();
   const Icon = groups[roles[account.subtype]];
   const entryUrl = entryUrlFor(account);
   const isCategory = account.subtype === "OPERATING_EXPENSE" || account.subtype === "OPERATING_INCOME";
@@ -1087,7 +1330,7 @@ function AccountCard({
               {!isCategory && <span className="ccy">{account.currency}</span>}
               {parentName && <span className="template-badge">{parentName}</span>}
               {account.cardTemplate !== "SINGLE" && (
-                <span className="template-badge">{t(templates[account.cardTemplate])}</span>
+                <span className="template-badge">{templateLabel(account.cardTemplate, baseCurrency, t)}</span>
               )}
               {["CASH", "CHECKING", "SAVING", "CREDIT"].includes(account.subtype) &&
                 !account.includeInLiquid && <span className="ccy">{t("Non-liquid")}</span>}
@@ -1100,9 +1343,9 @@ function AccountCard({
               <strong>
                 <Amount minor={account.origBalanceMinor} currency={account.currency} />
               </strong>
-              {account.currency !== "CNY" && (
+              {account.currency !== baseCurrency && (
                 <small>
-                  <Amount minor={account.baseBalanceMinor} currency="CNY" />
+                  <Amount minor={account.baseBalanceMinor} currency={baseCurrency} />
                 </small>
               )}
             </div>
@@ -1157,7 +1400,7 @@ function AccountLedger({
   backGroup?: Group;
   onBack: () => void;
 }) {
-  const { t, date, accountName } = useI18n();
+  const { t, date, accountName, baseCurrency } = useI18n();
   const [expanded, setExpanded] = useState("");
   const state = useLoad(
     account.id + "/" + version,
@@ -1172,7 +1415,7 @@ function AccountLedger({
     <>
       <button type="button" className="text-btn accounts-back" onClick={onBack}>
         <ArrowLeft size={15} />
-        {backGroup ? t("Back to {value}", t(backGroup)) : t("All accounts")}
+        {backGroup ? t("Back to {value}", t(groupLabel(backGroup))) : t("All accounts")}
       </button>
       <section className="account-banner detail-banner">
         <div className="detail-banner-info">
@@ -1180,7 +1423,7 @@ function AccountLedger({
             <Icon size={17} />
             {t(roles[account.subtype])} <span className="ccy">{account.currency}</span>
             {account.cardTemplate !== "SINGLE" && (
-              <span className="template-badge">{t(templates[account.cardTemplate])}</span>
+              <span className="template-badge">{templateLabel(account.cardTemplate, baseCurrency, t)}</span>
             )}
             {["CASH", "CHECKING", "SAVING", "CREDIT"].includes(account.subtype) &&
               !account.includeInLiquid && <span className="ccy">{t("Non-liquid")}</span>}
@@ -1214,9 +1457,10 @@ function AccountLedger({
           <strong className="account-total">
             <Amount minor={account.origBalanceMinor} currency={account.currency} />
           </strong>
-          {account.currency !== "CNY" && (
+          {account.currency !== baseCurrency && (
             <span>
-              {t("Booked CNY equivalent")} · <Amount minor={account.baseBalanceMinor} currency="CNY" />
+              {t("Booked {value} equivalent", baseCurrency)} ·{" "}
+              <Amount minor={account.baseBalanceMinor} currency={baseCurrency} />
             </span>
           )}
         </div>
@@ -1307,11 +1551,12 @@ function EditAccountModal({
   close: () => void;
   done: (deleted?: boolean) => void;
 }) {
-  const { t, accountName } = useI18n();
+  const { t, accountName, baseCurrency } = useI18n();
   const [name, setName] = useState(account.name);
   const [parentId, setParentId] = useState(account.parentId ?? "");
-  const [cardTemplate, setCardTemplate] = useState<"SINGLE" | "GLOBAL_CNY">(
-    account.cardTemplate === "GLOBAL_CNY" ? "GLOBAL_CNY" : "SINGLE",
+  const isInitialGlobal = account.cardTemplate === "GLOBAL_BASE" || account.cardTemplate === "GLOBAL_CNY";
+  const [cardTemplate, setCardTemplate] = useState<"SINGLE" | "GLOBAL_BASE">(
+    isInitialGlobal ? "GLOBAL_BASE" : "SINGLE",
   );
   const [markup, setMarkup] = useState((account.fxMarkupBps / 100).toFixed(2));
   const [includeInLiquid, setIncludeInLiquid] = useState(account.includeInLiquid);
@@ -1320,7 +1565,7 @@ function EditAccountModal({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const canToggleLiquid = ["CASH", "CHECKING", "SAVING", "CREDIT"].includes(account.subtype);
-  const canGlobalCny = account.currency === "CNY" && canToggleLiquid && account.walletGroup === null;
+  const canGlobalBase = account.currency === baseCurrency && canToggleLiquid && account.walletGroup === null;
   const isCategory = account.subtype === "OPERATING_EXPENSE" || account.subtype === "OPERATING_INCOME";
   const hasChildren = accounts.some((a) => a.parentId === account.id);
   const canPickParent = isCategory && !hasChildren;
@@ -1331,7 +1576,7 @@ function EditAccountModal({
   const dirty =
     name.trim() !== account.name ||
     (canPickParent && parentId !== (account.parentId ?? "")) ||
-    (canGlobalCny && cardTemplate !== (account.cardTemplate === "GLOBAL_CNY" ? "GLOBAL_CNY" : "SINGLE")) ||
+    (canGlobalBase && cardTemplate !== (isInitialGlobal ? "GLOBAL_BASE" : "SINGLE")) ||
     (canToggleLiquid && includeInLiquid !== account.includeInLiquid) ||
     isArchived !== account.isArchived;
 
@@ -1344,6 +1589,10 @@ function EditAccountModal({
           setError("");
           setBusy(true);
           try {
+            const parsedMarkupBps = Math.round(Number(markup) * 100);
+            if (canGlobalBase && cardTemplate === "GLOBAL_BASE" && (!Number.isFinite(parsedMarkupBps) || parsedMarkupBps < 0)) {
+              throw new Error("Enter a valid amount.");
+            }
             await api(`accounts/${encodeURIComponent(account.id)}`, {
               method: "PATCH",
               body: {
@@ -1351,9 +1600,9 @@ function EditAccountModal({
                 ...(canPickParent && parentId !== (account.parentId ?? "")
                   ? { parentId: parentId || null }
                   : {}),
-                ...(canGlobalCny ? { cardTemplate } : {}),
-                ...(canGlobalCny && cardTemplate === "GLOBAL_CNY"
-                  ? { fxMarkupBps: minorUnits(markup, "CNY") }
+                ...(canGlobalBase ? { cardTemplate } : {}),
+                ...(canGlobalBase && cardTemplate === "GLOBAL_BASE"
+                  ? { fxMarkupBps: parsedMarkupBps }
                   : {}),
                 ...(canToggleLiquid && includeInLiquid !== account.includeInLiquid
                   ? { includeInLiquid }
@@ -1377,29 +1626,32 @@ function EditAccountModal({
         {canPickParent && (
           <label>
             {t("Parent category")}
-            <select value={parentId} onChange={(e) => setParentId(e.target.value)}>
-              <option value="">{t("None (top-level)")}</option>
-              {parentCandidates.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {accountName(p)}
-                </option>
-              ))}
-            </select>
+            <Select
+              value={parentId}
+              onChange={setParentId}
+              ariaLabel={t("Parent category")}
+              options={[
+                { value: "", label: t("None (top-level)") },
+                ...parentCandidates.map((p) => ({ value: p.id, label: accountName(p) })),
+              ]}
+            />
           </label>
         )}
-        {canGlobalCny && (
+        {canGlobalBase && (
           <label>
             {t("Card template")}
-            <select
+            <Select
               value={cardTemplate}
-              onChange={(e) => setCardTemplate(e.target.value as "SINGLE" | "GLOBAL_CNY")}
-            >
-              <option value="SINGLE">{t("Single currency")}</option>
-              <option value="GLOBAL_CNY">{t("Global CNY card")}</option>
-            </select>
+              onChange={(val) => setCardTemplate(val as "SINGLE" | "GLOBAL_BASE")}
+              ariaLabel={t("Card template")}
+              options={[
+                { value: "SINGLE", label: t("Single currency") },
+                { value: "GLOBAL_BASE", label: t("Global {value} card", baseCurrency) },
+              ]}
+            />
           </label>
         )}
-        {canGlobalCny && cardTemplate === "GLOBAL_CNY" && (
+        {canGlobalBase && cardTemplate === "GLOBAL_BASE" && (
           <label>
             {t("FX markup (%)")}
             <input

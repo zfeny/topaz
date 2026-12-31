@@ -85,7 +85,9 @@ describe("depreciation", () => {
       expect(runMonthlyDepreciation(db, "2024-12")).toBe(1);
       expect(runMonthlyDepreciation(db, "2025-01")).toBe(0);
       expect(book(asset.deprAccountId)).toBe(-101);
-      expect(book(asset.deprAccountId, "2024-01-31")).toBe(-schedule[0]);
+      expect(book(asset.deprAccountId, "2024-01-15")).toBe(-schedule[0]);
+      expect(book(asset.deprAccountId, "2024-02-01")).toBe(-(schedule[0] + schedule[1]));
+      expect(book(asset.deprAccountId, "2024-03-01")).toBe(-101);
       expect(getBalanceSheet(db, end).fixedNet).toBe(1);
       expect(accrual().depreciation).toBe(101);
       expect(cashflow().netCashflow).toBe(-102);
@@ -98,13 +100,13 @@ describe("depreciation", () => {
     expect(schedule[0]).toBe((BigInt(cost) - 1n) * 24n / 300n);
     expect(schedule.reduce((n, v) => n + v, 0n)).toBe(BigInt(cost) - 1n);
   });
-  test("daily preview prorates from purchase, reconciles at leap month end and does not double count", () => {
+  test("month-start valuation matches ledger book value with zero discrepancy", () => {
     const id = postIntent(db, { ...meta, entryDate: "2024-02-20", type: "ASSET_BUY",
       paymentAccountId: "cash", amountMinor: 102, asset: terms }).assetId!;
     const asset = getAsset(db, id);
-    expect(previewAssetValuation(asset, 0, "2024-02-20")).toEqual({ accumulatedDepreciation: 3, dailyCost: 3, currentNetValue: 99, monthToDateCharge: 3 });
-    expect(previewAssetValuation(asset, -33, "2024-02-29")).toEqual({ accumulatedDepreciation: 33, dailyCost: 4, currentNetValue: 69, monthToDateCharge: 33 });
-    expect(previewAssetValuation(asset, 0, end)).toEqual({ accumulatedDepreciation: 101, dailyCost: 0, currentNetValue: 1, monthToDateCharge: 0 });
+    expect(previewAssetValuation(asset, 0, "2024-02-20")).toEqual({ accumulatedDepreciation: 0, dailyCost: 3, currentNetValue: 102, monthToDateCharge: 33 });
+    expect(previewAssetValuation({ ...asset, lastDeprMonth: "2024-02" }, -33, "2024-02-20")).toEqual({ accumulatedDepreciation: 33, dailyCost: 3, currentNetValue: 69, monthToDateCharge: 0 });
+    expect(previewAssetValuation({ ...asset, lastDeprMonth: "2024-04" }, -101, end)).toEqual({ accumulatedDepreciation: 101, dailyCost: 0, currentNetValue: 1, monthToDateCharge: 0 });
     expect(book(asset.deprAccountId)).toBe(0);
   });
 });
@@ -121,7 +123,8 @@ for (const proceeds of [10, 50]) {
     expect(accrual().disposalPnl).toBe(proceeds - 36);
     expect(accrual().depreciation).toBe(66);
     expect(cashflow().assetDisposeCash).toBe(proceeds);
-    expect(getBalanceSheet(db, "2024-02-13").fixedNet).toBe(69);
+    expect(getBalanceSheet(db, "2024-01-31").fixedNet).toBe(69);
+    expect(getBalanceSheet(db, "2024-02-01").fixedNet).toBe(36);
     expect(getAsset(db, asset.id).status).toBe("DISPOSED");
     expect(getAccount(db, asset.origAccountId).isArchived).toBe(true);
     expect(runMonthlyDepreciation(db, "2025-01")).toBe(0);

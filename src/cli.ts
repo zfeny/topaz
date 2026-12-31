@@ -30,7 +30,7 @@ Use --help or -h for this help.`;
 
 const postHelp = `Usage: topaz post (--data JSON | --stdin) [--dry-run] [--confirm --confirm-token TOKEN]
 
-Amounts are integer minor units (e.g. 3500 = 35.00 CNY). Run \`topaz accounts\` to list account IDs.
+Amounts are integer minor units (e.g. 3500 = 35.00 in a 2-decimal currency). Run \`topaz accounts\` to list account IDs.
 
 Examples:
   Expense:   {"type":"EXPENSE","entryDate":"2026-12-01","description":"Coffee","paymentAccountId":"cash","expenseAccountId":"expense-01","amountMinor":3500}

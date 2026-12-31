@@ -5,6 +5,17 @@ import { accounts, appSettings, journalEntries, postings, type Account } from ".
 import { exact, integer, monthNumber, monthText, requireThat, validDate } from "./domain";
 import { getActiveReservedMinor } from "./goals";
 import { getAccrualReport, getBalanceSheet } from "./reports";
+import { getSubscriptionSummary } from "./subscriptions";
+
+export const builtInMilestoneKinds = [
+  "EMERGENCY_6M",
+  "EMERGENCY_12M",
+  "COAST_FIRE",
+  "LEAN_FIRE",
+  "STANDARD_FIRE",
+] as const;
+
+export type BuiltInMilestoneKind = (typeof builtInMilestoneKinds)[number];
 
 export const customMilestoneSchema = z.strictObject({
   id: z.string().trim().min(1).max(64),
@@ -26,7 +37,9 @@ export const firePlanSchema = z
     currentAge: z.int().min(16).max(90).nullable().default(null),
     coastTargetAge: z.int().min(20).max(100).nullable().default(null),
     leanFactorBps: z.int().min(3000).max(10000).default(7500),
-    customMilestones: z.array(customMilestoneSchema).max(10).default([]),
+    primaryMilestoneId: z.string().trim().min(1).max(64).nullable().default(null),
+    hiddenBuiltInMilestones: z.array(z.enum(builtInMilestoneKinds)).max(5).default([]),
+    customMilestones: z.array(customMilestoneSchema).max(12).default([]),
   })
   .refine(
     (v) => v.currentAge === null || v.coastTargetAge === null || v.coastTargetAge > v.currentAge,
@@ -46,7 +59,9 @@ export const firePlanPatchSchema = z.strictObject({
   currentAge: z.int().min(16).max(90).nullable().optional(),
   coastTargetAge: z.int().min(20).max(100).nullable().optional(),
   leanFactorBps: z.int().min(3000).max(10000).optional(),
-  customMilestones: z.array(customMilestoneSchema).max(10).optional(),
+  primaryMilestoneId: z.string().trim().min(1).max(64).nullable().optional(),
+  hiddenBuiltInMilestones: z.array(z.enum(builtInMilestoneKinds)).max(5).optional(),
+  customMilestones: z.array(customMilestoneSchema).max(12).optional(),
 });
 
 export type FirePlanConfig = z.infer<typeof firePlanSchema>;
@@ -100,10 +115,15 @@ export type FireSummary = {
     liquidNetWorthMinor: number;
     investmentNetMinor: number;
     fixedNetMinor: number;
+    lockedNonLiquidMinor: number;
     excludedAccountsMinor: number;
+    excludedLiquidMinor: number;
+    excludedInvestmentMinor: number;
     activeSinkingFundsMinor: number;
     deductedSinkingFundsMinor: number;
     freeLiquidMinor: number;
+    usableLiquidMinor: number;
+    usableInvestmentMinor: number;
     fiCapitalMinor: number;
     eligibleAccounts: FireAccountEntry[];
   };
@@ -127,6 +147,13 @@ export type FireSummary = {
   };
   milestones: FireMilestoneStatus[];
   projection: FireProjectionPoint[];
+  subscriptions: {
+    activeCount: number;
+    totalMonthlyEquivalentMinor: number;
+    essentialMonthlyMinor: number;
+    discretionaryMonthlyMinor: number;
+    amortizedMonthlyBudgetMinor: number;
+  };
 };
 
 const FIRE_PLAN_KEY = "fire_plan";
@@ -163,6 +190,10 @@ export function updateFirePlan(db: DB, patch: FirePlanPatch): FirePlanConfig {
           patch.excludedAccountIds !== undefined
             ? [...new Set(patch.excludedAccountIds)]
             : current.excludedAccountIds,
+        hiddenBuiltInMilestones:
+          patch.hiddenBuiltInMilestones !== undefined
+            ? [...new Set(patch.hiddenBuiltInMilestones)]
+            : current.hiddenBuiltInMilestones,
       });
       tx.insert(appSettings)
         .values({ key: FIRE_PLAN_KEY, value: JSON.stringify(merged) })
@@ -309,25 +340,34 @@ export function getFireSummary(db: DB, asOfDate: string): FireSummary {
           sql`${postings.entryId} in (select id from journal_entries where entry_date <= ${asOf})`,
         ),
       )
-      .where(inArray(accounts.subtype, ["CASH", "CHECKING", "SAVING", "CREDIT", "INVESTMENT"]))
+      .where(inArray(accounts.subtype, ["CASH", "CHECKING", "SAVING", "CREDIT", "RECEIVABLE", "INVESTMENT"]))
       .groupBy(accounts.id)
       .orderBy(accounts.name, accounts.id)
       .all();
 
     const excludedSet = new Set(plan.excludedAccountIds);
     const eligibleAccounts: FireAccountEntry[] = [];
-    let excludedAccountsMinor = 0;
+    let excludedLiquidMinor = 0;
+    let excludedInvestmentMinor = 0;
+    let lockedNonLiquidMinor = 0;
 
     for (const row of accRows) {
-      const isLiquidOrInvest =
-        row.subtype === "INVESTMENT" ||
-        (["CASH", "CHECKING", "SAVING", "CREDIT"].includes(row.subtype) && row.includeInLiquid);
-      if (!isLiquidOrInvest) continue;
       const balanceMinor = integer(row.balance);
+      const isInvestment = row.subtype === "INVESTMENT";
+      const isLiquid =
+        ["CASH", "CHECKING", "SAVING", "CREDIT"].includes(row.subtype) && row.includeInLiquid;
+      if (!isInvestment && !isLiquid) {
+        lockedNonLiquidMinor = sum(lockedNonLiquidMinor, balanceMinor);
+        continue;
+      }
       const excluded = excludedSet.has(row.accountId);
       if (balanceMinor === 0 && !excluded) continue;
       if (excluded) {
-        excludedAccountsMinor = sum(excludedAccountsMinor, balanceMinor);
+        if (isInvestment) {
+          excludedInvestmentMinor = sum(excludedInvestmentMinor, balanceMinor);
+        } else {
+          excludedLiquidMinor = sum(excludedLiquidMinor, balanceMinor);
+        }
       }
       eligibleAccounts.push({
         accountId: row.accountId,
@@ -340,15 +380,17 @@ export function getFireSummary(db: DB, asOfDate: string): FireSummary {
     }
     eligibleAccounts.sort((a, b) => Math.abs(b.balanceMinor) - Math.abs(a.balanceMinor));
 
+    const excludedAccountsMinor = sum(excludedLiquidMinor, excludedInvestmentMinor);
     const activeSinkingFundsMinor = getActiveReservedMinor(tx);
     const deductedSinkingFundsMinor = plan.deductSinkingFunds ? activeSinkingFundsMinor : 0;
-    const freeLiquidMinor = sheet.liquidNetWorth - activeSinkingFundsMinor;
-    const fiCapitalMinor = sum(
+    const freeLiquidMinor = sum(sheet.liquidNetWorth, -activeSinkingFundsMinor);
+    const usableLiquidMinor = sum(
       sheet.liquidNetWorth,
-      sheet.investmentNet,
-      -excludedAccountsMinor,
+      -excludedLiquidMinor,
       -deductedSinkingFundsMinor,
     );
+    const usableInvestmentMinor = sum(sheet.investmentNet, -excludedInvestmentMinor);
+    const fiCapitalMinor = sum(usableLiquidMinor, usableInvestmentMinor);
 
     const effectiveAnnualExpenseMinor =
       plan.expenseMode === "MANUAL" ? plan.manualAnnualExpenseMinor : autoAnnualExpenseMinor;
@@ -387,7 +429,7 @@ export function getFireSummary(db: DB, asOfDate: string): FireSummary {
       effectiveAnnualExpenseMinor > 0 ? passiveAnnualIncomeMinor / effectiveAnnualExpenseMinor : null;
     const liquidRunwayMonths =
       effectiveMonthlyExpenseMinor > 0
-        ? Math.max(0, freeLiquidMinor) / effectiveMonthlyExpenseMinor
+        ? Math.max(0, usableLiquidMinor) / effectiveMonthlyExpenseMinor
         : null;
     const fiRunwayYears =
       effectiveAnnualExpenseMinor > 0
@@ -435,20 +477,21 @@ export function getFireSummary(db: DB, asOfDate: string): FireSummary {
       };
     };
 
+    const hiddenSet = new Set(plan.hiddenBuiltInMilestones);
     const milestones: FireMilestoneStatus[] = [];
-    if (emergency6mMinor > 0) {
+    if (emergency6mMinor > 0 && !hiddenSet.has("EMERGENCY_6M")) {
       milestones.push(makeMilestone("emergency_6m", "Emergency buffer (6m)", "EMERGENCY_6M", emergency6mMinor));
     }
-    if (emergency12mMinor > 0) {
+    if (emergency12mMinor > 0 && !hiddenSet.has("EMERGENCY_12M")) {
       milestones.push(makeMilestone("emergency_12m", "Safety runway (12m)", "EMERGENCY_12M", emergency12mMinor));
     }
-    if (coastTargetMinor !== null && coastTargetMinor > 0) {
+    if (coastTargetMinor !== null && coastTargetMinor > 0 && !hiddenSet.has("COAST_FIRE")) {
       milestones.push(makeMilestone("coast_fire", "Coast FIRE", "COAST_FIRE", coastTargetMinor));
     }
-    if (leanTargetMinor > 0 && leanTargetMinor !== fiTargetMinor) {
+    if (leanTargetMinor > 0 && leanTargetMinor !== fiTargetMinor && !hiddenSet.has("LEAN_FIRE")) {
       milestones.push(makeMilestone("lean_fire", "Lean FIRE", "LEAN_FIRE", leanTargetMinor));
     }
-    if (fiTargetMinor > 0) {
+    if (fiTargetMinor > 0 && !hiddenSet.has("STANDARD_FIRE")) {
       milestones.push(makeMilestone("standard_fire", "Standard FIRE", "STANDARD_FIRE", fiTargetMinor));
     }
     for (const cm of plan.customMilestones) {
@@ -501,10 +544,15 @@ export function getFireSummary(db: DB, asOfDate: string): FireSummary {
         liquidNetWorthMinor: sheet.liquidNetWorth,
         investmentNetMinor: sheet.investmentNet,
         fixedNetMinor: sheet.fixedNet,
+        lockedNonLiquidMinor,
         excludedAccountsMinor,
+        excludedLiquidMinor,
+        excludedInvestmentMinor,
         activeSinkingFundsMinor,
         deductedSinkingFundsMinor,
         freeLiquidMinor,
+        usableLiquidMinor,
+        usableInvestmentMinor,
         fiCapitalMinor,
         eligibleAccounts,
       },
@@ -528,6 +576,16 @@ export function getFireSummary(db: DB, asOfDate: string): FireSummary {
       },
       milestones,
       projection,
+      subscriptions: (() => {
+        const sub = getSubscriptionSummary(tx, asOf);
+        return {
+          activeCount: sub.activeCount,
+          totalMonthlyEquivalentMinor: sub.totalMonthlyEquivalentMinor,
+          essentialMonthlyMinor: sub.essentialMonthlyMinor,
+          discretionaryMonthlyMinor: sub.discretionaryMonthlyMinor,
+          amortizedMonthlyBudgetMinor: sub.amortizedMonthlyBudgetMinor,
+        };
+      })(),
     };
   });
 }

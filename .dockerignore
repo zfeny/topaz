@@ -2,6 +2,9 @@
 .playwright-cli
 node_modules
 web/dist
+web/dist-demo
+web/dist-mobile
+android
 docs
 tests
 *.sqlite*

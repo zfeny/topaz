@@ -1,0 +1,122 @@
+appId: org.topazledger.app
+---
+# 1. Cold start onboarding -> switch to Local Offline SQLite
+- launchApp:
+    clearState: true
+# Dismiss occasional emulator system ANR dialog on fresh boot
+- tapOn:
+    text: "Close app"
+    optional: true
+- extendedWaitUntil:
+    visible: "Start Local Ledger"
+    timeout: 20000
+- takeScreenshot: "01-onboarding"
+- tapOn: "Start Local Ledger"
+
+# 2. Verify WASM SQLite boot & clean Overview first paint
+- extendedWaitUntil:
+    visible: "Monthly budget"
+    timeout: 20000
+- takeScreenshot: "02-overview-fresh"
+
+# 3. Accounts empty state + Modal back-button dismissal (must NOT exit app)
+- tapOn: "Accounts"
+- extendedWaitUntil:
+    visible: "No accounts yet"
+    timeout: 10000
+- tapOn: "Add Card / Account"
+- extendedWaitUntil:
+    visible: "Create account"
+    timeout: 10000
+- pressKey: back
+- assertVisible: "No accounts yet"
+
+# 4. Create an account and verify persistence in list
+- tapOn: "Add Card / Account"
+- extendedWaitUntil:
+    visible: "Create account"
+    timeout: 10000
+- tapOn: "Account name"
+- inputText: "Smoke Cash"
+- hideKeyboard
+- waitForAnimationToEnd:
+    timeout: 2000
+- tapOn: "Create account"
+- extendedWaitUntil:
+    notVisible: "Create account"
+    timeout: 10000
+- extendedWaitUntil:
+    visible: "Smoke Cash"
+    timeout: 10000
+- takeScreenshot: "03-account-created"
+
+# 5. Record an expense entry via Quick Entry
+- tapOn: "Add entry"
+- extendedWaitUntil:
+    visible: "Quick entry"
+    timeout: 10000
+- tapOn: "Amount"
+- inputText: "42.50"
+- hideKeyboard
+- scroll
+- tapOn: "Description.*"
+- inputText: "Smoke Coffee"
+- hideKeyboard
+- scrollUntilVisible:
+    element: "Save entry"
+    direction: DOWN
+- tapOn: "Save entry"
+- extendedWaitUntil:
+    visible: ".*Smoke Coffee.*"
+    timeout: 10000
+- takeScreenshot: "04-entry-saved"
+
+# 6. Settings two-level directory + system back button navigation (must walk history, never drop to launcher)
+- tapOn: "Settings"
+- extendedWaitUntil:
+    visible: "^Preferences.*"
+    timeout: 10000
+- assertVisible: "^Exchange rates & backup.*"
+- assertVisible: "^Sync.*"
+- assertVisible: "^System information.*"
+- takeScreenshot: "05-settings-directory"
+- tapOn: "^Preferences.*"
+- extendedWaitUntil:
+    visible: "Save preferences"
+    timeout: 10000
+- takeScreenshot: "05b-settings-preferences"
+- pressKey: back
+- extendedWaitUntil:
+    visible: "^Sync.*"
+    timeout: 10000
+- tapOn: "^Sync.*"
+- extendedWaitUntil:
+    visible: "Topaz Server"
+    timeout: 10000
+- tapOn: "Topaz Server"
+- extendedWaitUntil:
+    visible: "Sync now"
+    timeout: 10000
+- takeScreenshot: "05c-settings-sync-topaz"
+- pressKey: back
+- extendedWaitUntil:
+    visible: "^Preferences.*"
+    timeout: 10000
+- pressKey: back
+- extendedWaitUntil:
+    visible: ".*Smoke Coffee.*"
+    timeout: 10000
+
+# 7. Force-stop & cold relaunch: verify Capacitor Filesystem .sqlite persistence + fast boot
+- stopApp
+- launchApp:
+    clearState: false
+- extendedWaitUntil:
+    visible: "Monthly budget"
+    timeout: 15000
+- takeScreenshot: "06-cold-relaunch"
+- tapOn: "Ledger"
+- extendedWaitUntil:
+    visible: ".*Smoke Coffee.*"
+    timeout: 10000
+- takeScreenshot: "07-persisted-ledger"

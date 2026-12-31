@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { timingSafeMatch } from "./auth";
 import type { DB } from "./db";
-import { getAccount, getAsset, integer, requireThat } from "./engine/domain";
+import { getAccount, getAsset, getBaseCurrency, integer, requireThat } from "./engine/domain";
 import { cachedRate, cacheTable, prepareIntent } from "./engine/fx";
 import { postIntent, type Intent } from "./engine/intents";
 import { balance, origBalance } from "./engine/ledger";
@@ -19,7 +19,7 @@ export function confirmThresholdMinor(): number {
   return Number(raw);
 }
 
-function estimateBaseMinor(db: DB, intent: Intent, quotes: Map<string, number>): number {
+function estimateBaseMinor(db: DB, intent: Intent, quotes: Map<string, number>, baseCurrency: string): number {
   if (intent.type === "OPENING" && intent.kind === "ASSET") return intent.asset.purchasePriceMinor;
   const primaryId =
     "paymentAccountId" in intent
@@ -31,14 +31,14 @@ function estimateBaseMinor(db: DB, intent: Intent, quotes: Map<string, number>):
           : intent.accountId;
   const acct = getAccount(db, primaryId);
   const toBase = (amount: number, currency: string, override?: number, markupBps = 0) => {
-    if (currency === "CNY") return Math.abs(convert(amount, currency, override ?? 1, true));
+    if (currency === baseCurrency) return Math.abs(convert(amount, currency, override ?? 1, true, 0, baseCurrency));
     const rate = override ?? quotes.get(currency);
-    requireThat(rate !== undefined && Number.isFinite(rate) && rate > 0, `Missing or invalid ${currency}/CNY rate for ${intent.entryDate}`);
-    return Math.abs(convert(amount, currency, rate, true, markupBps));
+    requireThat(rate !== undefined && Number.isFinite(rate) && rate > 0, `Missing or invalid ${currency}/${baseCurrency} rate for ${intent.entryDate}`);
+    return Math.abs(convert(amount, currency, rate, true, markupBps, baseCurrency));
   };
   if (intent.type === "EXPENSE" || intent.type === "ASSET_BUY") {
     if (intent.spentCurrency !== undefined) {
-      if (intent.spentCurrency === "CNY") return Math.abs(intent.spentAmountMinor!);
+      if (intent.spentCurrency === baseCurrency) return Math.abs(intent.spentAmountMinor!);
       if (intent.actualBaseAmountMinor !== undefined) return Math.abs(intent.actualBaseAmountMinor);
       return toBase(intent.spentAmountMinor!, intent.spentCurrency, undefined, acct.fxMarkupBps);
     }
@@ -109,11 +109,12 @@ export async function postGuarded(db: DB, input: unknown, thresholdMinor: number
   const { quotes, table } = await prepareIntent(db, intent);
   let consume: (() => void) | undefined;
   const result = db.transaction(tx => {
+    const baseCurrency = getBaseCurrency(tx);
     // Bind both legs, including quotes cached while the feed was in flight.
     for (const [currency, rate] of quotes) {
-      if (currency !== "CNY") quotes.set(currency, cachedRate(tx, currency, intent.entryDate) ?? rate);
+      if (currency !== baseCurrency) quotes.set(currency, cachedRate(tx, currency, intent.entryDate, baseCurrency) ?? rate);
     }
-    const estimatedBaseMinor = estimateBaseMinor(tx, intent, quotes);
+    const estimatedBaseMinor = estimateBaseMinor(tx, intent, quotes, baseCurrency);
     const reason = confirmationReason(intent, estimatedBaseMinor, thresholdMinor);
     // Never downgrade an attempted confirmation to an ordinary small post.
     const requiresConfirm = reason !== null || (!dryRun && (confirm || confirmToken !== undefined));

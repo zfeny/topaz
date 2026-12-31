@@ -1,14 +1,18 @@
 import { fraction } from "../../src/shared/money";
 import { useEffect, useState } from "react";
+import { runtimeFetch } from "./runtime";
 import type { Asset, journalEntries, postings } from "../../src/db/schema";
 import type { getAccrualReport, getBalanceSheet, getCashflowReport, getPeriodReport } from "../../src/engine/reports";
 import type { FirePlanConfig, FireSummary } from "../../src/engine/fire";
 import type { GoalsOverview, GoalView } from "../../src/engine/goals";
+import type { SubscriptionCycle, SubscriptionStatus, SubscriptionSummary, SubscriptionView } from "../../src/engine/subscriptions";
 import type { previewAssetValuation } from "../../src/engine/depreciation";
 import type { listAccounts, UserSettings } from "../../src/queries";
 export { fraction };
 export type { AccountEntry, UserSettings } from "../../src/queries";
 export type { FirePlanConfig, FireSummary, GoalsOverview, GoalView };
+export type { SubscriptionCycle, SubscriptionStatus, SubscriptionSummary, SubscriptionView };
+export type SubscriptionBundle = { items: SubscriptionView[]; summary: SubscriptionSummary };
 export type GoalsOverviewBundle = { fire: FireSummary; goals: GoalsOverview };
 export type Account = ReturnType<typeof listAccounts>[number];
 export type Entry = typeof journalEntries.$inferSelect;
@@ -26,7 +30,7 @@ type PostBody = Record<string, unknown> & { method?: never; body?: never };
 export async function api<T>(path: string, input?: ApiOptions | PostBody): Promise<T> {
   const { method, body }: ApiOptions =
     input && ("method" in input || "body" in input) ? input : { body: input };
-  const response = await fetch("/api/" + path, {
+  const response = await runtimeFetch(path, {
     method: method ?? (body === undefined ? "GET" : "POST"),
     ...(body !== undefined && {
       headers: { "content-type": "application/json" },
@@ -74,10 +78,12 @@ export type LoadState<T> = {
 export function useLoad<T>(
   key: string,
   load: () => Promise<T>,
-  options: { keepPrevious?: boolean; enabled?: boolean } = {},
+  options: { keepPrevious?: boolean; enabled?: boolean; initialData?: T } = {},
 ): LoadState<T> {
-  const { keepPrevious = false, enabled = true } = options;
-  const [state, setState] = useState<{ key: string; value: Loaded<T> }>();
+  const { keepPrevious = false, enabled = true, initialData } = options;
+  const [state, setState] = useState<{ key: string; value: Loaded<T> } | undefined>(() =>
+    initialData !== undefined ? { key, value: { data: initialData } } : undefined,
+  );
   useEffect(() => {
     if (!enabled) return;
     let active = true;
@@ -162,6 +168,19 @@ export function minorUnits(value: string, currency: string) {
   return minor;
 }
 
+export function decimalAmount(minor: number, currency: string) {
+  const digits = fraction(currency);
+  if (!digits) return String(Math.round(minor));
+  const rounded = Math.round(minor);
+  const amount = String(Math.abs(rounded)).padStart(digits + 1, "0");
+  return (rounded < 0 ? "-" : "") + amount.slice(0, -digits) + "." + amount.slice(-digits);
+}
+
+export function currencyStep(currency: string): string {
+  const digits = fraction(currency);
+  return digits === 0 ? "1" : `0.${"0".repeat(digits - 1)}1`;
+}
+
 export const funds = (a: Account) =>
   !a.isArchived && ["CASH", "CHECKING", "SAVING", "CREDIT", "RECEIVABLE", "INVESTMENT"].includes(a.subtype);
 export const payment = (a: Account) =>
@@ -188,6 +207,7 @@ export type Bootstrap = {
   entries: (Entry & { postings: Posting[] })[];
   assets: ValuedAsset[];
   settings?: UserSettings;
+  subscriptionSummary?: SubscriptionSummary;
 };
 
 export function entryTotalMinor(entry: Bootstrap["entries"][number]) {

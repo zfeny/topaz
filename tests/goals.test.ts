@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createApp } from "../src/app";
 import { openDatabase } from "../src/db";
-import { journalEntries, postings } from "../src/db/schema";
+import { accounts, journalEntries, postings } from "../src/db/schema";
 import { processDepreciation } from "../src/engine/depreciation";
 import { getFireSummary, updateFirePlan } from "../src/engine/fire";
 import { addGoalEvent, createGoal, deleteGoalEvent, fulfillGoal, listGoals } from "../src/engine/goals";
@@ -356,6 +356,146 @@ describe("v0.3.0: FIRE retirement milestones & sinking funds", () => {
       expect(parsed.goals.summary.activeCount).toBe(0);
     } finally {
       server.stop(true);
+    }
+  });
+
+  test("v0.3.1: layered capital splits locked/excluded liquid vs invest, and enableMcp=false disables /mcp", async () => {
+    // Locked non-liquid saving (e.g., Housing Fund)
+    db.insert(accounts)
+      .values({
+        id: "housing-fund",
+        name: "Housing Fund",
+        rootType: "ASSET",
+        subtype: "SAVING",
+        currency: "CNY",
+        includeInLiquid: false,
+      })
+      .run();
+    // Investment account + excluded speculative investment
+    db.insert(accounts)
+      .values([
+        {
+          id: "core-etf",
+          name: "Core ETF",
+          rootType: "ASSET",
+          subtype: "INVESTMENT",
+          currency: "CNY",
+          includeInLiquid: false,
+        },
+        {
+          id: "tactical-sleeve",
+          name: "Tactical Sleeve",
+          rootType: "ASSET",
+          subtype: "INVESTMENT",
+          currency: "CNY",
+          includeInLiquid: false,
+        },
+      ])
+      .run();
+
+    postIntent(db, { type: "OPENING", kind: "ACCOUNT", entryDate: "2026-01-01", description: "Bank", accountId: "checking", amountMinor: 12_000_000 });
+    postIntent(db, { type: "OPENING", kind: "ACCOUNT", entryDate: "2026-01-01", description: "Cash", accountId: "cash", amountMinor: 3_000_000 });
+    postIntent(db, { type: "OPENING", kind: "ACCOUNT", entryDate: "2026-01-01", description: "Housing Fund", accountId: "housing-fund", amountMinor: 5_000_000 });
+    postIntent(db, { type: "OPENING", kind: "ACCOUNT", entryDate: "2026-01-01", description: "ETF", accountId: "core-etf", amountMinor: 20_000_000 });
+    postIntent(db, { type: "OPENING", kind: "ACCOUNT", entryDate: "2026-01-01", description: "Tactical", accountId: "tactical-sleeve", amountMinor: 4_000_000 });
+
+    createGoal(
+      db,
+      {
+        name: "Laptop Pot",
+        kind: "ASSET_PURCHASE",
+        targetMinor: 2_000_000,
+        initialAllocationMinor: 1_000_000,
+        initialAllocationDate: "2026-02-01",
+      },
+      "2026-06-30",
+    );
+
+    updateFirePlan(db, {
+      expenseMode: "MANUAL",
+      manualAnnualExpenseMinor: 12_000_000, // 1_000_000 / mo
+      excludedAccountIds: ["cash", "tactical-sleeve"],
+      deductSinkingFunds: true,
+    });
+
+    const summary = getFireSummary(db, "2026-06-30");
+    expect(summary.capital.lockedNonLiquidMinor).toBe(5_000_000);
+    expect(summary.capital.excludedLiquidMinor).toBe(3_000_000);
+    expect(summary.capital.excludedInvestmentMinor).toBe(4_000_000);
+    expect(summary.capital.excludedAccountsMinor).toBe(7_000_000);
+    // Usable liquid = (12M + 3M) - 3M excluded - 1M sinking fund = 11M -> 11.0 mo
+    expect(summary.capital.usableLiquidMinor).toBe(11_000_000);
+    expect(summary.capital.usableInvestmentMinor).toBe(20_000_000);
+    expect(summary.capital.fiCapitalMinor).toBe(31_000_000);
+    expect(summary.metrics.liquidRunwayMonths).toBeCloseTo(11.0, 5);
+
+    // Optional MCP disable check
+    const noMcpApp = createApp(db, { enableMcp: false });
+    const mcpRes = await noMcpApp.fetch(
+      new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }),
+    );
+    expect(mcpRes.status).toBe(404);
+    const apiRes = await noMcpApp.fetch(new Request("http://localhost/api/goals/overview?asOfDate=2026-06-30"));
+    expect(apiRes.status).toBe(200);
+  });
+
+  test("v0.3.1: customizable hidden built-in milestones and switchable FX providers (fawaz, custom, manual)", async () => {
+    updateFirePlan(db, {
+      expenseMode: "MANUAL",
+      manualAnnualExpenseMinor: 12_000_000,
+      primaryMilestoneId: "custom:m-500k",
+      hiddenBuiltInMilestones: ["EMERGENCY_6M", "LEAN_FIRE"],
+      customMilestones: [{ id: "m-500k", label: "500k Freedom Buffer", targetMinor: 50_000_000 }],
+    });
+    const fire = getFireSummary(db, "2026-06-30");
+    expect(fire.plan.primaryMilestoneId).toBe("custom:m-500k");
+    const kinds = fire.milestones.map((m) => m.kind);
+    expect(kinds).not.toContain("EMERGENCY_6M");
+    expect(kinds).not.toContain("LEAN_FIRE");
+    expect(kinds).toContain("STANDARD_FIRE");
+    expect(kinds).toContain("CUSTOM");
+
+    // Manual FX mode blocks network fetches cleanly
+    const patchManual = await app.fetch(
+      new Request("http://localhost/api/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ fxProvider: "MANUAL" }),
+      }),
+    );
+    expect(patchManual.status).toBe(200);
+    const manualRate = await app.fetch(new Request("http://localhost/api/fx/rate?currency=USD&date=2026-06-30"));
+    expect(manualRate.status).toBe(503);
+
+    // Custom FX URL serving Currency-API format works over loopback
+    const fxServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        Response.json({
+          date: "2026-06-30",
+          cny: { usd: 0.14, thb: 5.0 },
+        }),
+    });
+    try {
+      const patchCustom = await app.fetch(
+        new Request("http://localhost/api/settings", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ fxProvider: "CUSTOM", fxCustomUrl: fxServer.url.href }),
+        }),
+      );
+      expect(patchCustom.status).toBe(200);
+      const customRate = await app.fetch(new Request("http://localhost/api/fx/rate?currency=USD&date=2026-06-30"));
+      expect(customRate.status).toBe(200);
+      const customBody = (await customRate.json()) as { rate: number };
+      expect(customBody.rate).toBeCloseTo(1 / 0.14, 5);
+    } finally {
+      fxServer.stop(true);
     }
   });
 });

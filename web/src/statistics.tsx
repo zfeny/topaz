@@ -13,11 +13,11 @@ import {
   Target,
   Wallet,
 } from "lucide-react";
-import { api, minorUnits, today, useLoad, type Accrual, type Bootstrap, type Cashflow, type GoalsOverviewBundle, type Sheet } from "./data";
+import { api, currencyStep, decimalAmount, minorUnits, today, useLoad, type Accrual, type Bootstrap, type Cashflow, type GoalsOverviewBundle, type Sheet, type SubscriptionSummary } from "./data";
 import { DISPLAY_CURRENCIES, useI18n, type DisplayCurrency, type Notice } from "./i18n";
 import { Entries } from "./ledger";
 import type { NavigateOptions } from "./nav";
-import { Alert, Form, Modal } from "./ui";
+import { Alert, Form, Modal, Select } from "./ui";
 
 export function pendingDepreciation(assets: Bootstrap["assets"], month: string) {
   return assets.reduce((sum, asset) => {
@@ -175,18 +175,18 @@ function WealthHero({
             <FileSpreadsheet size={13} />
             <span>{t("View report")}</span>
           </button>
-          <label className="hero-ccy-switch" aria-label={t("Display currency")}>
-            <select
-              value={displayCurrency}
-              onChange={(e) => setDisplayCurrency(e.target.value as DisplayCurrency)}
-            >
-              {DISPLAY_CURRENCIES.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.code}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Select
+            variant="compact"
+            align="right"
+            ariaLabel={t("Display currency")}
+            value={displayCurrency}
+            onChange={(val) => setDisplayCurrency(val as DisplayCurrency)}
+            options={DISPLAY_CURRENCIES.map((c) => ({
+              value: c.code,
+              label: c.code,
+              meta: t(c.name),
+            }))}
+          />
         </div>
       </div>
 
@@ -330,22 +330,29 @@ function MonthlyPulse({
   accrual,
   liveDepr,
   budget,
+  subscriptionSummary,
   editBudget,
+  go,
 }: {
   cash: Cashflow;
   accrual: Accrual;
   liveDepr: boolean;
   budget: number;
+  subscriptionSummary?: SubscriptionSummary;
   editBudget: () => void;
+  go: (url: string, opts?: NavigateOptions) => void;
 }) {
   const { t, money } = useI18n();
   const capex = -cash.capex;
   const regularSpend = cash.regularSpend;
+  const amortizedSubs = subscriptionSummary?.amortizedMonthlyBudgetMinor ?? 0;
+  const effectiveBudgetSpend = regularSpend + amortizedSubs;
   const extraordinarySpend = cash.extraordinarySpend;
-  const used = budget > 0 ? (regularSpend / budget) * 100 : 0;
+  const used = budget > 0 ? (effectiveBudgetSpend / budget) * 100 : 0;
   const regularCost = accrual.regularExpense + accrual.depreciation - accrual.disposalPnl;
   const totalInflow = cash.operating + cash.operatingSpend + cash.assetDisposeCash;
   const totalOutflow = cash.operatingSpend - cash.capex;
+  const fixedBurn = subscriptionSummary?.fixedMonthlyBurnMinor ?? accrual.depreciation;
 
   return (
     <div className="overview-pulse-grid">
@@ -361,7 +368,7 @@ function MonthlyPulse({
             {budget > 0 ? t("of {value} budget", money(budget)) : t("Set monthly budget")} <Pencil size={12} />
           </button>
         </div>
-        <strong className="stat">{money(regularSpend)}</strong>
+        <strong className="stat">{money(effectiveBudgetSpend)}</strong>
         {budget > 0 ? (
           <>
             <div
@@ -375,16 +382,16 @@ function MonthlyPulse({
               <span
                 style={{
                   width: Math.min(100, used) + "%",
-                  background: regularSpend > budget ? "#c96a3a" : "#d89d34",
+                  background: effectiveBudgetSpend > budget ? "#c96a3a" : "#d89d34",
                 }}
               />
             </div>
             <div className="bar-labels">
               <strong className="budget-pct">{t("{value}% used", Math.round(used))}</strong>
-              <span className={regularSpend > budget ? "over-budget" : undefined}>
+              <span className={effectiveBudgetSpend > budget ? "over-budget" : undefined}>
                 {t(
-                  regularSpend > budget ? "{value} over budget" : "{value} remaining",
-                  money(Math.abs(budget - regularSpend)),
+                  effectiveBudgetSpend > budget ? "{value} over budget" : "{value} remaining",
+                  money(Math.abs(budget - effectiveBudgetSpend)),
                 )}
               </span>
             </div>
@@ -397,6 +404,16 @@ function MonthlyPulse({
             <i className="dot gold" />
             {t("Regular spend")} <b>{money(regularSpend)}</b>
           </span>
+          {amortizedSubs > 0 && (
+            <button
+              type="button"
+              className="pulse-foot-link"
+              onClick={() => go("/subscriptions", { scroll: "top" })}
+            >
+              <i className="dot sage" />
+              {t("Budget amortization")} <b>{money(amortizedSubs)}</b>
+            </button>
+          )}
           {extraordinarySpend > 0 && (
             <span>
               <i className="dot slate" />
@@ -438,6 +455,22 @@ function MonthlyPulse({
               <dd>{money(accrual.disposalPnl)}</dd>
             </div>
           )}
+          <div className="fixed-burn-inline-row">
+            <dt>
+              <button
+                type="button"
+                className="text-btn fixed-burn-link"
+                onClick={() => go("/subscriptions", { scroll: "top" })}
+              >
+                {t("Fixed monthly burn")}
+                {subscriptionSummary && subscriptionSummary.dueCount > 0 && (
+                  <span className="subs-due-pill">{subscriptionSummary.dueCount}</span>
+                )}
+                <ArrowRight size={13} />
+              </button>
+            </dt>
+            <dd>{money(fixedBurn)}/{t("mo")}</dd>
+          </div>
           {accrual.extraordinaryExpense > 0 && (
             <div className="cost-extraordinary-row">
               <dt>{t("One-off expenses")}</dt>
@@ -643,11 +676,12 @@ export function Overview({
   go: (url: string, opts?: NavigateOptions) => void;
   done: (msg: Notice) => void;
 }) {
-  const { t, money } = useI18n();
+  const { t, money, baseCurrency } = useI18n();
   const [editingBudget, setEditingBudget] = useState(false);
   const [budgetBusy, setBudgetBusy] = useState(false);
-  const [amount, setAmount] = useState((budget / 100).toFixed(2));
+  const [amount, setAmount] = useState(() => (budget > 0 ? decimalAmount(budget, baseCurrency) : ""));
   const [error, setError] = useState("");
+  const step = currencyStep(baseCurrency);
 
   const recentState = useLoad(
     "recent/" + version,
@@ -661,7 +695,7 @@ export function Overview({
   );
 
   function openBudgetModal() {
-    setAmount(budget > 0 ? (budget / 100).toFixed(2) : "");
+    setAmount(budget > 0 ? decimalAmount(budget, baseCurrency) : "");
     setError("");
     setEditingBudget(true);
   }
@@ -694,7 +728,9 @@ export function Overview({
         accrual={effectiveAccrual}
         liveDepr={liveDepr}
         budget={budget}
+        subscriptionSummary={data.subscriptionSummary}
         editBudget={openBudgetModal}
+        go={go}
       />
 
       {goalsState.data && (
@@ -743,6 +779,14 @@ export function Overview({
                 </div>
               )}
               <div className="overview-goals-meta">
+                {goalsState.data.fire.metrics.liquidRunwayMonths !== null && (
+                  <span>
+                    {t("Liquid runway")}:{" "}
+                    <b>
+                      {t("{value} mo", goalsState.data.fire.metrics.liquidRunwayMonths.toFixed(1))}
+                    </b>
+                  </span>
+                )}
                 <span>
                   {t("Passive coverage")}:{" "}
                   <b>
@@ -807,7 +851,11 @@ export function Overview({
       </div>
 
       {editingBudget && (
-        <Modal title={t("Spending budget (CNY)")} close={() => !budgetBusy && setEditingBudget(false)} preventBackdropClose={budgetBusy}>
+        <Modal
+          title={t("Spending budget ({value})", baseCurrency)}
+          close={() => !budgetBusy && setEditingBudget(false)}
+          preventBackdropClose={budgetBusy}
+        >
           <Form
             className="entry-form"
             onSubmit={async (e) => {
@@ -815,7 +863,7 @@ export function Overview({
               setBudgetBusy(true);
               setError("");
               try {
-                const minor = minorUnits(amount, "CNY");
+                const minor = minorUnits(amount, baseCurrency);
                 if (minor <= 0) throw new Error("Budget must be greater than zero.");
                 await saveBudget(minor);
                 setEditingBudget(false);
@@ -827,14 +875,14 @@ export function Overview({
             }}
           >
             <label>
-              {t("Spending budget (CNY)")}
+              {t("Spending budget ({value})", baseCurrency)}
               <input
                 required
                 type="number"
                 inputMode="decimal"
-                min="0.01"
-                step="0.01"
-                placeholder="2000.00"
+                min={step}
+                step={step}
+                placeholder="2000"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
               />

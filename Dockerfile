@@ -13,12 +13,12 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=10412 \
     TOPAZ_DB=/data/topaz.sqlite
-COPY --from=builder /app/package.json /app/bun.lock ./
+COPY --chown=bun:bun --from=builder /app/package.json /app/bun.lock ./
 RUN bun install --frozen-lockfile --production
 COPY --chown=bun:bun --from=builder /app/src ./src
 COPY --chown=bun:bun drizzle ./drizzle
 COPY --chown=bun:bun bin ./bin
-COPY --chown=bun:bun scripts ./scripts
+COPY --chown=bun:bun scripts/migrate-ezbk.ts ./scripts/migrate-ezbk.ts
 COPY --chown=bun:bun --from=builder /app/web/dist ./web/dist
 RUN mkdir -p /data && chown -R bun:bun /data
 USER bun

@@ -199,7 +199,7 @@ test("asset valuation and depreciation preview, posting and repeat", async () =>
   const runMonth = ["depreciate", "--month", "2024-03"];
   db.$client.exec("PRAGMA query_only = ON");
   expect(await json([...runMonth, "--dry-run"])).toMatchObject({
-    dryRun: true, entriesPosted: 0, entries: [{ entryDate: "2024-03-31", intentType: "DEPRECIATION" }],
+    dryRun: true, entriesPosted: 0, entries: [{ entryDate: date, intentType: "DEPRECIATION" }],
   });
   expect((await json(["assets"]))[0].lastDeprMonth).toBeNull();
   expect(db.select().from(journalEntries).all()).toHaveLength(1);

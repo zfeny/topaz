@@ -20,7 +20,7 @@ import type { BalanceSheetGroupKey } from "../../src/engine/period-report";
 import { api, shiftMonth, today, useLoad, type PeriodReportData } from "./data";
 import { DISPLAY_CURRENCIES, useI18n, type DisplayCurrency, type Notice } from "./i18n";
 import type { NavigateOptions } from "./nav";
-import { Alert } from "./ui";
+import { Alert, Select } from "./ui";
 
 type PresetKey = "thisMonth" | "thisQuarter" | "thisYear" | "lastYear" | "last12m" | "custom";
 
@@ -130,7 +130,9 @@ type BridgeBar = {
 
 function NetWorthBridge({ report }: { report: PeriodReportData }) {
   const { t, money, compactMoney } = useI18n();
-  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const activeKey = hoveredKey ?? selectedKey;
   const { bridge, summary } = report;
 
   const bars = useMemo<BridgeBar[]>(() => {
@@ -278,6 +280,7 @@ function NetWorthBridge({ report }: { report: PeriodReportData }) {
         </div>
       </div>
 
+      <div className="mobile-scroll-hint">{t("Swipe horizontally to see more")}</div>
       <div className="report-svg-scroll">
         <svg
           viewBox={`0 0 ${width} ${height}`}
@@ -344,9 +347,13 @@ function NetWorthBridge({ report }: { report: PeriodReportData }) {
                 key={bar.key}
                 className="bridge-bar-group"
                 style={{ opacity: isDim ? 0.42 : 1, cursor: "pointer" }}
-                onMouseEnter={() => setActiveKey(bar.key)}
-                onMouseLeave={() => setActiveKey(null)}
-                onClick={() => setActiveKey((prev) => (prev === bar.key ? null : bar.key))}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === "mouse") setHoveredKey(bar.key);
+                }}
+                onPointerLeave={(e) => {
+                  if (e.pointerType === "mouse") setHoveredKey(null);
+                }}
+                onClick={() => setSelectedKey((prev) => (prev === bar.key ? null : bar.key))}
               >
                 <rect
                   x={cx - slotW / 2 + 4}
@@ -513,6 +520,13 @@ function MonthlyPulseChart({
       ? activeMonth.closingNetWorth -
         (prevMonth ? prevMonth.closingNetWorth : report.summary.openingNetWorth)
       : 0;
+  const activeNetSavings =
+    activeMonth !== undefined
+      ? activeMonth.income -
+        activeMonth.regularExpense -
+        activeMonth.extraordinaryExpense -
+        activeMonth.capex
+      : 0;
 
   return (
     <section className="panel report-card">
@@ -545,6 +559,7 @@ function MonthlyPulseChart({
         </div>
       </div>
 
+      <div className="mobile-scroll-hint">{t("Swipe horizontally to see more")}</div>
       <div className="report-svg-scroll" ref={scrollRef}>
         <svg
           viewBox={`0 0 ${width} ${height}`}
@@ -608,8 +623,12 @@ function MonthlyPulseChart({
                 <g
                   key={m.month}
                   style={{ cursor: "pointer" }}
-                  onMouseEnter={() => setHoveredIdx(idx)}
-                  onMouseLeave={() => setHoveredIdx(null)}
+                  onPointerEnter={(e) => {
+                    if (e.pointerType === "mouse") setHoveredIdx(idx);
+                  }}
+                  onPointerLeave={(e) => {
+                    if (e.pointerType === "mouse") setHoveredIdx(null);
+                  }}
                   onClick={() => setSelectedIdx(idx)}
                 >
                   <rect
@@ -681,8 +700,12 @@ function MonthlyPulseChart({
                   <g
                     key={m.month}
                     style={{ cursor: "pointer" }}
-                    onMouseEnter={() => setHoveredIdx(idx)}
-                    onMouseLeave={() => setHoveredIdx(null)}
+                    onPointerEnter={(e) => {
+                      if (e.pointerType === "mouse") setHoveredIdx(idx);
+                    }}
+                    onPointerLeave={(e) => {
+                      if (e.pointerType === "mouse") setHoveredIdx(null);
+                    }}
                     onClick={() => setSelectedIdx(idx)}
                   >
                     <rect
@@ -764,8 +787,8 @@ function MonthlyPulseChart({
                 )}
                 <span>
                   {t("Net savings")}{" "}
-                  <b className={activeMonth.income - activeMonth.regularExpense >= 0 ? "positive" : "negative"}>
-                    {fmtSigned(activeMonth.income - activeMonth.regularExpense, money)}
+                  <b className={activeNetSavings >= 0 ? "positive" : "negative"}>
+                    {fmtSigned(activeNetSavings, money)}
                   </b>
                 </span>
               </>
@@ -1039,7 +1062,7 @@ function IncomeAndTopCard({ report }: { report: PeriodReportData }) {
    ============================================================ */
 
 function BalanceSheetCard({ report }: { report: PeriodReportData }) {
-  const { t, money } = useI18n();
+  const { t, money, baseCurrency } = useI18n();
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const { balanceSheet, period, summary } = report;
 
@@ -1157,7 +1180,7 @@ function BalanceSheetCard({ report }: { report: PeriodReportData }) {
                       <tr key={acc.accountId} className="bs-acc-row">
                         <td className="bs-acc-name">
                           <span>{acc.name}</span>
-                          {acc.currency !== "CNY" && <em className="ccy-chip">{acc.currency}</em>}
+                          {acc.currency !== baseCurrency && <em className="ccy-chip">{acc.currency}</em>}
                         </td>
                         <td className="num bs-col-open">{money(acc.openingMinor)}</td>
                         <td className="num">
@@ -1515,18 +1538,18 @@ export function FinancialReport({
               </div>
 
               <div className="report-actions">
-                <label className="hero-ccy-switch" aria-label={t("Display currency")}>
-                  <select
-                    value={displayCurrency}
-                    onChange={(e) => setDisplayCurrency(e.target.value as DisplayCurrency)}
-                  >
-                    {DISPLAY_CURRENCIES.map((c) => (
-                      <option key={c.code} value={c.code}>
-                        {c.code}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <Select
+                  variant="compact"
+                  align="right"
+                  ariaLabel={t("Display currency")}
+                  value={displayCurrency}
+                  onChange={(val) => setDisplayCurrency(val as DisplayCurrency)}
+                  options={DISPLAY_CURRENCIES.map((c) => ({
+                    value: c.code,
+                    label: c.code,
+                    meta: t(c.name),
+                  }))}
+                />
                 <button
                   type="button"
                   className="hero-action-btn"

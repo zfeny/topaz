@@ -5,6 +5,8 @@ import type { Intent } from "../../src/engine/intents";
 import { intentSchema } from "../../src/inputs";
 import {
   api,
+  currencyStep,
+  decimalAmount,
   fraction,
   funds,
   minorUnits,
@@ -17,7 +19,7 @@ import {
   type ValuedAsset,
 } from "./data";
 import { useI18n, type Notice } from "./i18n";
-import { Form, Alert } from "./ui";
+import { Form, Alert, Select, type SelectOption } from "./ui";
 
 const spendCurrencies = [
   ...new Set(["CNY", "THB", "USD", "IDR", "SGD", "AED", "EUR", "JPY", "HKD", "GBP", ...Intl.supportedValuesOf("currency")]),
@@ -129,6 +131,9 @@ export function QuickEntry({
         done={(msg, meta) => {
           if (meta?.keepOpen) {
             setDraft((prev) => ({ ...prev, amount: "", description: "" }));
+            requestAnimationFrame(() => {
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            });
           }
           done(msg, meta);
         }}
@@ -164,37 +169,51 @@ function AccountSelect({
   const showGroups = grouped.length > 1;
   const hasValueInOptions = options.some((a) => a.id === valueId);
 
+  const selectOptions: SelectOption[] = [];
+  if (!options.length) {
+    selectOptions.push({ value: "", label: t("No eligible accounts"), disabled: true });
+  }
+  if (!hasValueInOptions && !archivedFallback && options.length > 0) {
+    selectOptions.push({ value: "", label: t("Choose the accounts for this entry."), disabled: true });
+  }
+  if (archivedFallback && !hasValueInOptions) {
+    selectOptions.push({
+      value: archivedFallback.id,
+      label: `${accountName(archivedFallback)} (${t("Archived")})`,
+      meta: archivedFallback.currency,
+    });
+  }
+  if (showGroups) {
+    for (const [currency, list] of grouped) {
+      for (const a of list) {
+        selectOptions.push({
+          value: a.id,
+          label: `${accountName(a)}${a.isArchived ? ` (${t("Archived")})` : ""}`,
+          meta: a.currency,
+          group: currency,
+        });
+      }
+    }
+  } else {
+    for (const a of options) {
+      selectOptions.push({
+        value: a.id,
+        label: `${accountName(a)}${a.isArchived ? ` (${t("Archived")})` : ""}`,
+        meta: a.currency,
+      });
+    }
+  }
+
   return (
     <label>
       {label}
-      <select required value={valueId} onChange={(e) => onChange(e.target.value)}>
-        {!options.length && <option value="">{t("No eligible accounts")}</option>}
-        {!hasValueInOptions && !archivedFallback && options.length > 0 && (
-          <option value="">{t("Choose the accounts for this entry.")}</option>
-        )}
-        {archivedFallback && !hasValueInOptions && (
-          <option value={archivedFallback.id}>
-            {accountName(archivedFallback)} · {archivedFallback.currency} ({t("Archived")})
-          </option>
-        )}
-        {showGroups
-          ? grouped.map(([currency, list]) => (
-              <optgroup key={currency} label={currency}>
-                {list.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {accountName(a)} · {a.currency}
-                    {a.isArchived ? ` (${t("Archived")})` : ""}
-                  </option>
-                ))}
-              </optgroup>
-            ))
-          : options.map((a) => (
-              <option key={a.id} value={a.id}>
-                {accountName(a)} · {a.currency}
-                {a.isArchived ? ` (${t("Archived")})` : ""}
-              </option>
-            ))}
-      </select>
+      <Select
+        required
+        value={valueId}
+        onChange={onChange}
+        ariaLabel={label}
+        options={selectOptions}
+      />
     </label>
   );
 }
@@ -209,14 +228,7 @@ type FormProps = Props & {
   allowAddAnother?: boolean;
 };
 
-function decimalAmount(minor: number, currency: string) {
-  const digits = fraction(currency);
-  if (!digits) return String(minor);
-  const amount = String(Math.abs(minor)).padStart(digits + 1, "0");
-  return (minor < 0 ? "-" : "") + amount.slice(0, -digits) + "." + amount.slice(-digits);
-}
-
-function editFields(entry: Entry, action: EntryAction, accounts: Account[]) {
+function editFields(entry: Entry, action: EntryAction, accounts: Account[], baseCurrency: string) {
   const parsed = intentSchema.safeParse(JSON.parse(entry.sourceIntentJson));
   if (!parsed.success || parsed.data.type !== action || action !== entry.intentType)
     throw new Error("Invalid saved entry intent.");
@@ -263,7 +275,7 @@ function editFields(entry: Entry, action: EntryAction, accounts: Account[]) {
   const primaryCurrency = accountCurrency(primaryId);
   const otherCurrency = accountCurrency(otherId);
   const spentCurrency = "spentCurrency" in intent ? intent.spentCurrency : undefined;
-  const currency = !primaryId ? "CNY" : (spentCurrency ?? primaryCurrency!);
+  const currency = !primaryId ? baseCurrency : (spentCurrency ?? primaryCurrency!);
   return {
     primaryId,
     otherId,
@@ -281,7 +293,7 @@ function editFields(entry: Entry, action: EntryAction, accounts: Account[]) {
     toFxRate: intent.type === "TRANSFER" ? intent.toFxRate : undefined,
     actual:
       "actualBaseAmountMinor" in intent && intent.actualBaseAmountMinor !== undefined
-        ? decimalAmount(intent.actualBaseAmountMinor, "CNY")
+        ? decimalAmount(intent.actualBaseAmountMinor, baseCurrency)
         : undefined,
     excludeFromBudget:
       entry.excludeFromBudget || ("excludeFromBudget" in intent && Boolean(intent.excludeFromBudget)),
@@ -289,9 +301,10 @@ function editFields(entry: Entry, action: EntryAction, accounts: Account[]) {
 }
 
 export function EntryForm(props: FormProps) {
+  const { baseCurrency } = useI18n();
   let saved;
   try {
-    if (props.initialEntry) saved = editFields(props.initialEntry, props.action, props.accounts);
+    if (props.initialEntry) saved = editFields(props.initialEntry, props.action, props.accounts, baseCurrency);
   } catch (err) {
     return <Alert>{(err as Error).message}</Alert>;
   }
@@ -312,7 +325,9 @@ function EntryFields({
   onDraftChange,
   allowAddAnother = false,
 }: FormProps & { saved?: ReturnType<typeof editFields> }) {
-  const { t, accountName } = useI18n();
+  const { t, accountName, baseCurrency } = useI18n();
+  const baseStep = currencyStep(baseCurrency);
+  const defaultForeignSpend = baseCurrency === "USD" ? "EUR" : "USD";
   const addAnotherRef = useRef(false);
 
   const primaryList = useMemo(
@@ -353,14 +368,14 @@ function EntryFields({
   const assetTerms = historical || action === "ASSET_BUY";
 
   const [foreignEnabled, setForeignEnabled] = useState<boolean>(
-    Boolean(saved?.spentCurrency && saved.spentCurrency !== "CNY"),
+    Boolean(saved?.spentCurrency && saved.spentCurrency !== baseCurrency),
   );
-  const [spendCurrency, setSpendCurrency] = useState<string>(saved?.spentCurrency ?? "USD");
-  const canChooseSpend = (action === "EXPENSE" || action === "ASSET_BUY") && primary?.currency === "CNY";
-  const foreignSpend = canChooseSpend && foreignEnabled && spendCurrency !== "CNY";
+  const [spendCurrency, setSpendCurrency] = useState<string>(saved?.spentCurrency ?? defaultForeignSpend);
+  const canChooseSpend = (action === "EXPENSE" || action === "ASSET_BUY") && primary?.currency === baseCurrency;
+  const foreignSpend = canChooseSpend && foreignEnabled && spendCurrency !== baseCurrency;
 
   const [localAmount, setLocalAmount] = useState(
-    saved?.amount ?? (prefill?.amountMinor ? decimalAmount(prefill.amountMinor, "CNY") : ""),
+    saved?.amount ?? (prefill?.amountMinor ? decimalAmount(prefill.amountMinor, baseCurrency) : ""),
   );
   const [localDay, setLocalDay] = useState(saved?.entryDate ?? prefill?.entryDate ?? today());
   const [localDescription, setLocalDescription] = useState(saved?.description ?? prefill?.description ?? "");
@@ -394,10 +409,10 @@ function EntryFields({
           (action === "TRANSFER"
             ? (funds(a) || a.id === saved?.otherId) && a.id !== primary?.id
             : action === "EXPENSE"
-              ? a.subtype === "OPERATING_EXPENSE" && (!foreignSpend || a.currency === "CNY")
+              ? a.subtype === "OPERATING_EXPENSE" && (!foreignSpend || a.currency === baseCurrency)
               : a.subtype === "OPERATING_INCOME"),
       ),
-    [accounts, action, primary?.id, foreignSpend, saved?.otherId],
+    [accounts, action, primary?.id, foreignSpend, saved?.otherId, baseCurrency],
   );
 
   const hasOther = ["INCOME", "EXPENSE", "TRANSFER"].includes(action);
@@ -455,6 +470,9 @@ function EntryFields({
       if (!saved?.spentCurrency) {
         setForeignEnabled(false);
       }
+      if (!saved?.excludeFromBudget) {
+        setExcludeFromBudget(false);
+      }
     }
     if (!hasOther || saved?.otherId) return;
     if (actionChanged) {
@@ -495,7 +513,7 @@ function EntryFields({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const denomination = historical ? "CNY" : foreignSpend ? spendCurrency : (primary?.currency ?? "CNY");
+  const denomination = historical ? baseCurrency : foreignSpend ? spendCurrency : (primary?.currency ?? baseCurrency);
   const prevDenomRef = useRef<string>(denomination);
 
   useEffect(() => {
@@ -512,16 +530,16 @@ function EntryFields({
   function handlePrimaryChange(nextId: string) {
     const nextAcct = primaryList.find((a) => a.id === nextId);
     setPrimaryId(nextId);
-    // Reset foreign spend whenever leaving a CNY account so hidden spendCurrency never resurrects later.
-    if (!nextAcct || nextAcct.currency !== "CNY") {
+    // Reset foreign spend whenever leaving a base-currency account so hidden spendCurrency never resurrects later.
+    if (!nextAcct || nextAcct.currency !== baseCurrency) {
       setForeignEnabled(false);
-      setSpendCurrency("USD");
+      setSpendCurrency(defaultForeignSpend);
     }
   }
 
-  const source = !historical && primary?.currency && primary.currency !== "CNY" ? primary.currency : undefined;
+  const source = !historical && primary?.currency && primary.currency !== baseCurrency ? primary.currency : undefined;
   const destination =
-    action === "TRANSFER" && other?.currency && other.currency !== primary?.currency && other.currency !== "CNY"
+    action === "TRANSFER" && other?.currency && other.currency !== primary?.currency && other.currency !== baseCurrency
       ? other.currency
       : undefined;
   const manualFields = [source, destination].filter((c): c is string => c !== undefined);
@@ -535,7 +553,7 @@ function EntryFields({
     for (const currency of manualFields) {
       if (!rates[currency]) currencies.add(currency);
     }
-    if (action !== "TRANSFER" && other && other.currency !== primary?.currency && other.currency !== "CNY") {
+    if (action !== "TRANSFER" && other && other.currency !== primary?.currency && other.currency !== baseCurrency) {
       currencies.add(other.currency);
     }
   }
@@ -605,14 +623,14 @@ function EntryFields({
       const terms = () => ({
         name: field("name").trim(),
         usefulLifeMonths: Number(field("life")),
-        salvageValueMinor: minorUnits(field("salvage"), "CNY"),
+        salvageValueMinor: minorUnits(field("salvage"), baseCurrency),
         deprMethod: field("method") as "STRAIGHT_LINE" | "SYD",
       });
       const spend = foreignSpend
         ? {
             spentAmountMinor: amount,
             spentCurrency: spendCurrency,
-            actualBaseAmountMinor: data.has("actual") ? minorUnits(field("actual"), "CNY") : undefined,
+            actualBaseAmountMinor: data.has("actual") ? minorUnits(field("actual"), baseCurrency) : undefined,
           }
         : { amountMinor: amount, fxRate };
 
@@ -705,6 +723,9 @@ function EntryFields({
           localStorage.setItem("topaz.lastExpenseCategoryId", other.id);
         }
         setCurrencyWarning("");
+        if (keepOpen) {
+          setExcludeFromBudget(false);
+        }
         done("Entry saved.", {
           action,
           entryDate: day,
@@ -725,18 +746,15 @@ function EntryFields({
   const quote = fx.data?.find((q) => q.currency === spendCurrency);
   if (foreignSpend && quote && enteredAmount && primary) {
     try {
-      preview = t(
-        "Estimated {value} CNY",
-        (
-          convert(
-            minorUnits(enteredAmount, spendCurrency),
-            spendCurrency,
-            quote.rate,
-            true,
-            primary.fxMarkupBps,
-          ) / 100
-        ).toFixed(2),
+      const estBaseMinor = convert(
+        minorUnits(enteredAmount, spendCurrency),
+        spendCurrency,
+        quote.rate,
+        true,
+        primary.fxMarkupBps,
+        baseCurrency,
       );
+      preview = t("Estimated {value}", `${decimalAmount(estBaseMinor, baseCurrency)} ${baseCurrency}`);
     } catch (err) {
       preview = (err as Error).message;
     }
@@ -752,16 +770,16 @@ function EntryFields({
       const rawMinor = minorUnits(enteredAmount, denomination);
       if (rawMinor <= 0) return false;
       let baseMinor = rawMinor;
-      if (denomination !== "CNY") {
+      if (denomination !== baseCurrency) {
         const r = Number(rates[denomination]) || fx.data?.find((q) => q.currency === denomination)?.rate;
         if (!r || !Number.isFinite(r) || r <= 0) return false;
-        baseMinor = convert(rawMinor, denomination, r, true);
+        baseMinor = convert(rawMinor, denomination, r, true, 0, baseCurrency);
       }
       return baseMinor >= budgetMinor * 0.5;
     } catch {
       return false;
     }
-  }, [action, excludeFromBudget, enteredAmount, denomination, budgetMinor, rates, fx.data]);
+  }, [action, excludeFromBudget, enteredAmount, denomination, budgetMinor, rates, fx.data, baseCurrency]);
 
   const expandedRoot = categoryTree.roots.find((r) => r.account.id === expandedParentId && r.children.length > 0);
   const selectedParent = other ? categoryTree.parentOf.get(other.id) : undefined;
@@ -771,10 +789,15 @@ function EntryFields({
       {action === "OPENING" && (
         <label>
           {t("Starting balance for")}
-          <select value={kind} onChange={(e) => setKind(e.target.value)}>
-            <option value="ACCOUNT">{t("An account")}</option>
-            <option value="ASSET">{t("An existing asset")}</option>
-          </select>
+          <Select
+            value={kind}
+            onChange={setKind}
+            ariaLabel={t("Starting balance for")}
+            options={[
+              { value: "ACCOUNT", label: t("An account") },
+              { value: "ASSET", label: t("An existing asset") },
+            ]}
+          />
         </label>
       )}
 
@@ -879,7 +902,7 @@ function EntryFields({
                         />
                         <span>
                           {accountName(root)}
-                          {root.currency !== "CNY" ? ` · ${root.currency}` : ""}
+                          {root.currency !== baseCurrency ? ` · ${root.currency}` : ""}
                           {root.isArchived ? ` (${t("Archived")})` : ""}
                         </span>
                       </label>
@@ -938,7 +961,7 @@ function EntryFields({
                         />
                         <span>
                           {accountName(child)}
-                          {child.currency !== "CNY" ? ` · ${child.currency}` : ""}
+                          {child.currency !== baseCurrency ? ` · ${child.currency}` : ""}
                           {child.isArchived ? ` (${t("Archived")})` : ""}
                         </span>
                       </label>
@@ -1029,7 +1052,7 @@ function EntryFields({
         </div>
       )}
 
-      {/* Foreign-currency spend toggle only when paying from a CNY account */}
+      {/* Foreign-currency spend toggle only when paying from a base-currency account */}
       {canChooseSpend && (
         <div className="foreign-spend-box">
           <label className="toggle-row">
@@ -1039,7 +1062,7 @@ function EntryFields({
               onChange={(e) => {
                 const next = e.target.checked;
                 setForeignEnabled(next);
-                if (next && spendCurrency === "CNY") setSpendCurrency("USD");
+                if (next && spendCurrency === baseCurrency) setSpendCurrency(defaultForeignSpend);
               }}
             />
             <span>{t("Foreign currency spend")}</span>
@@ -1047,31 +1070,30 @@ function EntryFields({
           {foreignEnabled && (
             <label className="foreign-ccy-select">
               {t("Spend currency")}
-              <select value={spendCurrency} onChange={(e) => setSpendCurrency(e.target.value)}>
-                {[...new Set([...spendCurrencies, spendCurrency])]
-                  .filter((code) => code !== "CNY")
-                  .map((code) => (
-                    <option key={code} value={code}>
-                      {code}
-                    </option>
-                  ))}
-              </select>
+              <Select
+                value={spendCurrency}
+                onChange={setSpendCurrency}
+                ariaLabel={t("Spend currency")}
+                options={[...new Set([...spendCurrencies, spendCurrency])]
+                  .filter((code) => code !== baseCurrency)
+                  .map((code) => ({ value: code, label: code }))}
+              />
             </label>
           )}
         </div>
       )}
 
-      {/* Preserve settled CNY statement amount field when editing a settled foreign spend */}
+      {/* Preserve settled base-currency statement amount field when editing a settled foreign spend */}
       {foreignSpend && saved?.actual !== undefined && (
         <label>
-          {t("Bank statement amount (CNY)")}
+          {t("Bank statement amount ({value})", baseCurrency)}
           <input
             name="actual"
             type="number"
             inputMode="decimal"
             onWheel={(e) => e.currentTarget.blur()}
-            min=".01"
-            step=".01"
+            min={baseStep}
+            step={baseStep}
             required
             defaultValue={saved.actual}
           />
@@ -1094,9 +1116,9 @@ function EntryFields({
             <label key={currency}>
               {t(
                 currency === source
-                  ? "Exchange rate ({value} to CNY)"
-                  : "Destination rate ({value} to CNY)",
-                currency,
+                  ? "Exchange rate ({value})"
+                  : "Destination rate ({value})",
+                `${currency} → ${baseCurrency}`,
               )}
               <input
                 name={currency === source ? "fxRate" : "toFxRate"}
@@ -1138,20 +1160,20 @@ function EntryFields({
               />
             </label>
             <label>
-              {t("Expected resale value (CNY)")}
+              {t("Expected resale value ({value})", baseCurrency)}
               <input
                 name="salvage"
                 type="number"
                 inputMode="decimal"
                 onWheel={(e) => e.currentTarget.blur()}
                 min="0"
-                step=".01"
+                step={baseStep}
                 required
                 defaultValue={
                   saved?.asset
-                    ? decimalAmount(saved.asset.salvageValueMinor, "CNY")
+                    ? decimalAmount(saved.asset.salvageValueMinor, baseCurrency)
                     : prefill?.salvageValueMinor !== undefined
-                      ? decimalAmount(prefill.salvageValueMinor, "CNY")
+                      ? decimalAmount(prefill.salvageValueMinor, baseCurrency)
                       : "0"
                 }
               />
@@ -1159,17 +1181,19 @@ function EntryFields({
           </div>
           <label>
             {t("How it loses value")}
-            <select
+            <Select
               name="method"
+              ariaLabel={t("How it loses value")}
               defaultValue={
                 saved?.asset?.deprMethod ??
                 settings?.defaultDepreciationMethod ??
                 (localStorage.getItem("topaz.defaultDepreciationMethod") || "STRAIGHT_LINE")
               }
-            >
-              <option value="STRAIGHT_LINE">{t("Evenly over time")}</option>
-              <option value="SYD">{t("More in the early months")}</option>
-            </select>
+              options={[
+                { value: "STRAIGHT_LINE", label: t("Evenly over time") },
+                { value: "SYD", label: t("More in the early months") },
+              ]}
+            />
           </label>
         </>
       )}
@@ -1183,7 +1207,7 @@ function EntryFields({
             {fxReady && fx.data
               ? fx.data.map((q) => (
                   <span key={q.currency}>
-                    1 {q.currency} = {Number(q.rate).toFixed(4)} CNY · {t(q.source)}
+                    1 {q.currency} = {Number(q.rate).toFixed(4)} {baseCurrency} · {t(q.source)}
                   </span>
                 ))
               : t("Looking up exchange rate…")}

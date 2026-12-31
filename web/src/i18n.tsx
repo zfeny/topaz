@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { api, today, type Account } from "./data";
+import { api, fraction, today, type Account } from "./data";
 
 export type Locale = "en" | "zh-CN";
 export const DISPLAY_CURRENCIES = [
@@ -14,7 +14,18 @@ export const DISPLAY_CURRENCIES = [
   { code: "GBP", symbol: "£", name: "British pound" },
 ] as const;
 export type DisplayCurrency = (typeof DISPLAY_CURRENCIES)[number]["code"];
-type FxQuote = { currency: DisplayCurrency; date: string; rate: number };
+type FxQuote = { base: string; currency: string; date: string; rate: number };
+
+export function currencySymbol(code: string): string {
+  const known = DISPLAY_CURRENCIES.find((c) => c.code === code);
+  if (known) return known.symbol;
+  try {
+    const parts = new Intl.NumberFormat("en", { style: "currency", currency: code, currencyDisplay: "narrowSymbol" }).formatToParts(0);
+    return parts.find((p) => p.type === "currency")?.value ?? code;
+  } catch {
+    return code;
+  }
+}
 export type Label = string;
 export type Notice =
   | "Budget saved."
@@ -46,6 +57,25 @@ export type Notice =
   | "Savings goal fulfilled."
   | "Goal allocation recorded."
   | "Goal allocation removed."
+  | "FX feed updated."
+  | "Plan updated from preview."
+  | "Demo data reset."
+  | "Demo currency switched."
+  | "SQLite database imported."
+  | "WebDAV connection verified."
+  | "Topaz server connection verified."
+  | "Sync target updated."
+  | "Sync complete."
+  | "Synced remote updates."
+  | "Already up to date."
+  | "Sync conflict needs attention."
+  | "Sync failed."
+  | "Base currency updated."
+  | "Subscription created."
+  | "Subscription updated."
+  | "Subscription deleted."
+  | "Subscription charged."
+  | "Subscription cycle skipped."
   | { entriesPosted: number };
 
 const zhCN: Record<string, string> = {
@@ -68,6 +98,71 @@ const zhCN: Record<string, string> = {
   "Next year": "下一年",
   "Back to this month": "回到本月",
   "Base currency · CNY": "本位币 · CNY",
+  "Base currency · {value}": "本位币 · {value}",
+  "Base currency": "记账本位币",
+  "Base currency updated.": "本位币已更新。",
+  "Base currency is locked once ledger entries exist": "已有记账流水后本位币已锁定不可修改",
+  "Choose any ISO-4217 currency before recording your first entry. Locked once entries exist.": "可在记入第一笔流水前选择任意 ISO-4217 本位币；有流水后自动锁定以保证历史分录一致。",
+  "Locked after first entry": "已有流水，本位币已锁定",
+  "Global {value} card": "全币种 {value} 卡",
+  "Booked {value} equivalent": "账面折合 {value}",
+  "Estimated {value}": "暂估折合 {value}",
+  "Bank statement amount ({value})": "银行账单实扣金额 ({value})",
+  "Actual {value} statement amount": "账单实扣金额 ({value})",
+  "Settle {value}": "结算 {value}",
+  "Exchange rate ({value})": "汇率 ({value})",
+  "Destination rate ({value})": "目标汇率 ({value})",
+  "Expected resale value ({value})": "预计残值 ({value})",
+  "Extra monthly cost ({value})": "额外月支出 ({value})",
+  "Severance / one-off buffer ({value})": "裁员赔偿 / 一次性缓冲 ({value})",
+  "Side / part-time income ({value}/mo)": "副业 / 兼职月收入 ({value}/月)",
+  "Expected monthly expense in retirement ({value})": "退休后预期月支出 ({value})",
+  "Expected monthly net savings ({value})": "预期月净储蓄 ({value})",
+  "Amount ({value})": "金额 ({value})",
+  "Target amount ({value})": "目标金额 ({value})",
+  "Initial allocation ({value})": "初始划拨 ({value})",
+  "Monthly budget ({value})": "月度日常预算 ({value})",
+  "Subscriptions": "周期订阅",
+  "Subscription created.": "订阅已创建。",
+  "Subscription updated.": "订阅已更新。",
+  "Subscription deleted.": "订阅已删除。",
+  "Subscription charged.": "已入账本期订阅。",
+  "Subscription cycle skipped.": "已跳过本期订阅。",
+  "Fixed monthly burn": "睡后固定月耗",
+  "Fixed burn": "固定月耗",
+  "Depreciation + Subscriptions": "固定资产折旧 + 周期订阅",
+  "Monthly equivalent": "等效月费",
+  "Annualized": "年化总计",
+  "Budget amortization": "非月付订阅月摊",
+  "Due for renewal": "待确认续费",
+  "Upcoming (14d)": "14天内续费",
+  "Essential": "刚性刚需",
+  "Discretionary": "可砍弹性",
+  "Auto-post on due date": "到期自动记账",
+  "Manual confirmation": "到期提醒确认",
+  "Trial": "试用中",
+  "Active": "生效中",
+  "Paused": "已暂停",
+  "Cancelled": "已取消",
+  "Weekly": "每周",
+  "Monthly": "每月",
+  "Quarterly": "每季 (3个月)",
+  "Semiannual": "每半年 (6个月)",
+  "Yearly": "每年 (12个月)",
+  "Custom months": "自定义月数",
+  "Add subscription": "新增订阅",
+  "Edit subscription": "编辑订阅",
+  "Charge now": "确认入账",
+  "Skip cycle": "跳过本期",
+  "Next billing": "下次扣款",
+  "Billing cycle": "计费周期",
+  "Cycle length (months)": "周期月数",
+  "Essential service (keep during layoff)": "刚性刚需（裁员压力测试中保留）",
+  "Auto-post expense when due": "到期自动生成支出分录",
+  "Cancel discretionary subscriptions": "停掉弹性订阅可省",
+  "Saves {value}/mo": "每月立省 {value}",
+  "Includes {value} amortized subscriptions": "含非月付订阅月摊 {value}",
+  "Switch demo currency": "切换演示币种",
   "Display currency": "显示币种",
   "Display · {value}": "折算 · {value}",
   "Loading FX…": "正在获取汇率…",
@@ -244,6 +339,7 @@ const zhCN: Record<string, string> = {
   Receivable: "应收款",
   Investment: "投资账户",
   Expenses: "支出科目",
+  "Income categories": "收入科目",
   "No fixed assets yet": "暂无固定资产",
   "Add a purchase to see its value and daily cost.": "登记一笔设备购置，即可按月计提折旧与日均成本。",
   "Net book value": "账面净值",
@@ -319,7 +415,6 @@ const zhCN: Record<string, string> = {
   "Backup restored.": "备份已恢复。",
   "Invalid backup file format.": "备份文件格式无效。",
   "System information": "系统信息",
-  "Base currency": "基准币种",
   "Active accounts": "活跃账户数",
   "Local MCP endpoint": "本地 MCP 接口",
   "Server version": "服务端版本",
@@ -352,7 +447,6 @@ const zhCN: Record<string, string> = {
   "Estimated value": "预估价值",
   "Account not found": "找不到该账户",
   "Account unavailable for new entries": "该账户无法新增流水",
-  Active: "使用中",
   Idle: "闲置",
   Sold: "已售出",
   Disposed: "已处置",
@@ -459,6 +553,7 @@ const zhCN: Record<string, string> = {
   "Positive driver": "正向增长",
   "Outflow & drag": "流出 / 消耗",
   "Tap or hover any bar to inspect exact figures": "悬停或点击任意柱条查看精确数字",
+  "Swipe horizontally to see more": "左右滑动查看更多",
   "Monthly pulse": "月度收支与净资产脉搏",
   "Monthly cashflow": "月度收支",
   "Net worth curve": "净资产走势",
@@ -615,6 +710,67 @@ const zhCN: Record<string, string> = {
   "Enter a label for every custom milestone.": "请为每个自定义里程碑填写名称。",
   "Milestone target must be greater than zero.": "里程碑金额必须大于 0。",
 
+  // Survival runway & stress test (v0.3.1)
+  "Survival runway & stress test": "生存安全垫与压力测试",
+  "If income stopped tomorrow, how long can your real liquid & investable cushion last?": "如果明天收入归零，你手头真正能动用的活钱与投资底仓还能撑多久？",
+  "Stress test presets": "压力测试预设",
+  "Normal (100%)": "正常生活（100%）",
+  "Layoff tight (-30% / -20% mkt)": "裁员紧缩（省30% / 投资跌20%）",
+  "Extreme crash (-50% / -40% mkt)": "极限抗压（省50% / 投资跌40%）",
+  Reset: "重置",
+  "Self-sustaining": "收支打平",
+  "∞ Self-sustaining": "∞ 不烧老本",
+  "Fortress (24m+)": "厚实安全垫（24月+）",
+  "Solid (12–24m)": "较稳健（12–24月）",
+  "Baseline (6–12m)": "基本安全（6–12月）",
+  "Fragile (< 6m)": "安全垫偏紧（< 6月）",
+  "No burn basis": "待设置开销基线",
+  "Layer 1 · Cash & liquid": "第一层 · 活钱现金",
+  "Layer 1 + 2 · Total usable cushion": "一+二层 · 可用总安全垫",
+  "Total usable (investments -{value}%)": "可用总安全垫（投资按 -{value}% 折价）",
+  "Break-even side income": "不烧本金需月入",
+  "Side income covers 100% of burn": "副业收入已完全覆盖生存开销",
+  "Survival burn {value}/mo": "压测月支出 {value}",
+  "Until {value}": "可撑至 {value}",
+  "Cash & liquid": "活钱现金",
+  "Scale: {value} mo": "标尺：{value} 个月",
+  "Spending level": "生存支出比例",
+  "Investment crash haircut": "投资回撤折价",
+  "Extra monthly cost (CNY)": "额外生存月支（如自缴社保/房租）",
+  "Severance / one-off buffer": "裁员赔偿 / 一次性缓冲",
+  "Severance / one-off buffer (CNY)": "裁员赔偿 / 一次性缓冲（CNY）",
+  "Side / part-time income (CNY/mo)": "副业 / 兼职月入（CNY/月）",
+  "Not counted in runway ({value}):": "未计入安全垫（共 {value}）：",
+  "Locked non-liquid": "非流动冻结资产",
+  "Excluded by design (locked + fixed)": "默认不计入（非流动 + 固定资产）",
+  Milestones: "里程碑",
+  Customize: "自定义",
+  "Toggle built-in milestones or customize your own targets:": "可勾选开关内置里程碑，或一键添加/编辑自定义目标：",
+  "Online FX rate source": "在线汇率源",
+  "ExchangeRate-API (Default · 160+ currencies)": "ExchangeRate-API（默认 · 160+ 币种）",
+  "Frankfurter (ECB official · live & historical)": "Frankfurter（欧洲央行官方 · 实时与历史）",
+  "Currency API · jsDelivr CDN (200+ currencies)": "Currency API · jsDelivr CDN（200+ 币种）",
+  "Custom public/self-hosted URL": "自定义公开 / 自建汇率 URL",
+  "Manual / Offline only (no network)": "纯手动 / 离线模式（不请求网络）",
+  "Custom FX feed URL": "自定义汇率接口 URL",
+  "Supports ExchangeRate-API, Frankfurter, or Currency-API JSON. Optional {date} placeholder.": "兼容 ExchangeRate-API、Frankfurter 或 Currency-API JSON 格式，可选 {date} 占位符。",
+  "Save FX source": "保存汇率源",
+  "FX feed updated.": "汇率源已更新。",
+  "Online FX feed is disabled (Manual mode). Enter an exchange rate manually.": "已切换为离线手动汇率模式，请手动输入汇率。",
+  "Provide a valid https:// custom FX URL": "请填写合法的 https:// 自定义汇率地址",
+  "Custom FX URL must use https:// (or localhost http://)": "自定义汇率地址必须使用 https://（或本机回环 http://）",
+  Previewing: "预览中",
+  "Primary target": "顶部主目标",
+  "Apply to plan": "应用到计划",
+  "Plan updated from preview.": "已将预览调整保存到退休计划。",
+  "Live preview active — Reset to discard or Apply to save into your plan.": "实时预览中 — 点「重置」还原，或点「应用到计划」保存到长期配置。",
+  "Live preview active — Apply saves spending/target to plan and clears crash shocks.": "实时预览中 — 点「应用到计划」保存开销与目标，并清除临时暴跌压测。",
+  "Stress shock preview active (balance shocks are temporary and not saved to ledger).": "资产冲击压测预览中（投资暴跌与赔偿为临时假设，不会改动真实账本）。",
+  "Under current scenario": "当前预览情景",
+  "Preview ({value}%)": "预览（{value}%）",
+  Main: "主目标",
+  "Set as main target": "设为顶部主目标",
+
   // Sinking funds
   "Sinking funds": "消费储蓄罐",
   "Virtual pots earmarked from liquid cash — zero ledger pollution, closes the loop with fixed assets.": "从流动资金中做虚拟预留，不污染复式分录，并与固定资产折旧/换新自然闭环。",
@@ -633,7 +789,6 @@ const zhCN: Record<string, string> = {
   "Create a pot for a planned purchase, trip, or fixed-asset replacement without cluttering your accounts.": "为计划购买的大件、旅行或固定资产换新建一个虚拟储蓄罐，无需新增真实银行卡账户。",
   Asset: "固定资产",
   "Ready to buy": "已攒够待购",
-  Cancelled: "已取消",
   "Edit goal": "编辑储蓄罐",
   "Edit savings goal": "编辑储蓄罐",
   "New savings goal": "新建消费储蓄罐",
@@ -706,6 +861,124 @@ const zhCN: Record<string, string> = {
   "Initial allocation cannot be negative.": "初始预留金额不能为负数。",
   "Withdrawal exceeds allocated goal balance": "取出金额超过当前储蓄罐已预留余额",
   "Removing this record would make the goal balance negative": "删除该条记录会导致储蓄罐余额变为负数",
+  // Demo, Mobile dual-mode, SQLite & WebDAV E2EE Sync
+  "Interactive Demo": "在线体验 Demo",
+  "Local SQLite in your browser · No data leaves your device": "浏览器本地 SQLite 运行 · 数据不离开你的设备",
+  "Reset Demo": "重置示例数据",
+  "Resetting…": "重置中…",
+  "Demo data reset.": "示例数据已重置。",
+  "Self-Host": "自托管部署",
+  "Choose how to run Topaz": "选择 Topaz 使用方式",
+  "Your financial data always stays under your control. You can switch modes or export your SQLite ledger anytime.": "你的财务数据始终保存在本机 SQLite 中，离线秒开，随时可在设置里开启、切换同步或导出账本。",
+  "Local Offline Ledger": "仅本地离线使用",
+  "Recommended for standalone mobile use": "完全离线 · 随时可开启同步",
+  "Stores a real SQLite database privately on this device. Works 100% offline; add Topaz Server or encrypted WebDAV sync anytime in Settings.": "在手机本地保存真实 SQLite 账本，完全离线可用。之后随时可在「设置 → 同步」开启自托管服务器或加密 WebDAV 同步。",
+  "Start Local Ledger": "开始使用本地账本",
+  "Connect to Self-Hosted Server": "同步自托管 Topaz 服务器",
+  "Direct sync with your Docker / Bun instance": "与 Docker / Bun 后端双向同步（离线可用）",
+  "Server URL": "服务器地址",
+  "Testing…": "测试中…",
+  "Connect": "连接并同步",
+  "Connect & Sync": "连接并同步",
+  "Sync": "同步",
+  "Data sync": "数据同步",
+  "Local only": "仅本地",
+  "Topaz Server": "Topaz 后端",
+  "WebDAV": "WebDAV",
+  "Not synced yet": "尚未同步",
+  "Sync target": "同步方式",
+  "Sync target updated.": "同步方式已更新。",
+  "Topaz server connection verified.": "Topaz 服务器连接验证通过。",
+  "Connected to Topaz v{value}.": "已连接到 Topaz v{value}。",
+  "Local-only offline mode": "当前为仅本地离线模式",
+  "Your ledger stays privately in SQLite on this device with zero network traffic. Switch to Topaz Server or WebDAV above anytime without losing local records.": "账本仅保存在本机 SQLite 中，不产生任何同步请求。随时可在上方切换到 Topaz 后端或 WebDAV 同步，已有记录不会丢失。",
+  "Self-Hosted Topaz Server Sync": "自托管 Topaz 后端双向同步",
+  "Syncs your local offline SQLite ledger bidirectionally with your Docker / Bun Topaz instance. Changes made via Web UI, CLI, or MCP merge safely.": "将本机离线 SQLite 账本与 Docker / Bun Topaz 后端双向同步。Web 端、CLI 或 MCP 新增的流水也会自动检测并安全合并。",
+  "Cloudflare Zero Trust / Access headers (optional)": "Cloudflare Zero Trust / Access 请求头（可选）",
+  "Only needed when your Topaz server is behind Cloudflare Access without a bypass rule.": "仅当你的 Topaz 后端前置了 Cloudflare Access 且未放行 API 时需要填写。",
+  "Encrypted WebDAV Sync": "加密 WebDAV 同步",
+  "End-to-end encrypted on your device (AES-256-GCM) before upload. The WebDAV server only sees ciphertext.": "上传前在本机使用 AES-256-GCM 端到端加密，WebDAV 服务器只能看到密文。",
+  "WebDAV URL": "WebDAV 地址",
+  "Username": "用户名",
+  "Password": "密码 / 应用专用密码",
+  "Sync folder": "同步目录",
+  "Encryption passphrase": "端到端加密口令",
+  "Remember this passphrase — it never leaves your device and cannot be recovered if lost.": "请牢记此加密口令——它不会离开你的设备，遗失后无法找回远端密文。",
+  "Test connection": "测试连接",
+  "Sync now": "立即同步",
+  "Syncing…": "同步中…",
+  "WebDAV connection verified.": "WebDAV 连接验证通过。",
+  "Sync complete.": "同步已完成。",
+  "Synced remote updates.": "已同步远端更新。",
+  "Already up to date.": "已是最新状态。",
+  "Sync conflict needs attention.": "检测到同步冲突，请前往设置处理。",
+  "Sync failed.": "同步失败，请检查网络连接或同步配置。",
+  "Pending sync": "待同步",
+  Conflict: "待处理冲突",
+  "Auto-sync on open & after changes": "打开应用及记账后自动同步",
+  "Pulls updates when you open the app and pushes local changes automatically. Non-conflicting entries merge cleanly.":
+    "打开或切回前台自动拉取远端更新，记账修改后自动推送；双方新增的不同流水会自动合并。",
+  "Already up to date (rev {value}).": "已是最新状态（版本 #{value}）。",
+  "Pushed local changes (rev {value}).": "已推送本地变更（版本 #{value}）。",
+  "Pulled remote ledger (rev {value}).": "已拉取远端账本（版本 #{value}）。",
+  "Merged and pushed (rev {value}).": "已安全合并并推送（版本 #{value}）。",
+  "Last synced": "上次同步",
+  "Device ID": "设备标识",
+  "Sync conflict detected": "检测到双端同步冲突",
+  "Both this device and remote storage changed since last sync. Choose how to resolve safely:": "上次同步后本机与远端均有改动，请选择安全解决方式：",
+  "Local-only entries": "仅本机新增",
+  "Remote-only entries": "仅远端新增",
+  "Edited on both sides": "双端修改同一条",
+  "Auto-merge new entries": "自动合并新增流水",
+  "Keep remote": "保留远端账本",
+  "Overwrite remote with local": "用本机覆盖远端",
+  "Export SQLite (.sqlite)": "导出 SQLite (.sqlite)",
+  "Import SQLite (.sqlite)": "导入 SQLite (.sqlite)",
+  "SQLite database imported.": "SQLite 数据库已导入。",
+  "Runtime mode": "运行模式",
+  "Local WASM SQLite (Demo)": "浏览器本地 SQLite（Demo）",
+  "Local Offline SQLite": "本机离线 SQLite",
+  "Local SQLite + Topaz Server Sync": "本机 SQLite + Topaz 后端同步",
+  "Local SQLite + WebDAV Sync": "本机 SQLite + 加密 WebDAV 同步",
+  "Self-Hosted Server": "自托管服务器",
+  "Configure sync": "配置同步",
+  "Switch mode / server": "切换模式 / 服务器",
+  "No accounts yet": "还没有账户",
+  "Add your first bank card, cash wallet, credit card, or investment account to start tracking.": "添加你的第一张银行卡、现金钱包、信用卡或投资账户，即可开始记账。",
+  "Journal postings · {value}": "复式分录 · {value}（账面）",
+  "Global Card (Original CCY + {value} Settlement)": "全币种卡（外币入账，{value} 结算）",
+  "Global {value} Card · Standard Foreign (1.5%)": "全币种 {value} 卡 · 常见外币卡（1.5% 货转）",
+  "Global {value} Card · Custom markup": "全币种 {value} 卡 · 自定义货转费率",
+  "Spending budget ({value})": "月度消费预算（{value}）",
+  "Base currency can only be changed before the first journal entry is posted.": "本位币仅可在记入第一笔账前修改；已有流水后自动锁定以保障复式账面一致。",
+  "Demo currency switched.": "Demo 本位币已切换。",
+  "Every {value} mo": "每 {value} 个月",
+  "Service name": "服务名称",
+  "e.g. Cloud VPS, iCloud+, Spotify": "如：云服务器、iCloud+、音乐会员",
+  Currency: "币种",
+  Status: "状态",
+  "Trial end date": "试用截止日",
+  "Account email, renewal tip, etc.": "账号邮箱、退订提醒等",
+  "Multi-month plan: full cashflow posts on billing date (excluded from one-month budget spike) while its monthly share counts toward your daily budget bar.":
+    "非月付周期：扣款当天如实计入全额现金流（不计入单月消费预算避免爆表），同时按月摊销额自动纳入每月日常预算进度条。",
+  "Confirm renewal charge": "确认续费入账",
+  "Exclude from daily budget (amortized / one-off)": "不计入单月日常预算（周期摊销 / 专项）",
+  "Added into monthly daily budget bar": "已自动纳入月度日常预算进度条",
+  "{value} due now": "{value} 项待入账",
+  "{value} renewing in 14d": "{value} 项 14 天内续费",
+  "All renewals on schedule": "所有订阅均未临期",
+  "Missing cached FX rate for {value}. Refresh rates in Settings or record an entry to include in totals.":
+    "缺少 {value} 缓存汇率；可在设置中刷新汇率或记一笔后自动折算汇总。",
+  "No subscriptions yet": "还没有周期订阅",
+  "Track recurring bills like cloud servers, streaming, or memberships. Annual plans automatically amortize into your daily budget.":
+    "集中管理云服务器、会员、软件等周期订阅；年付/季付会自动按月摊销进日常预算进度条。",
+  "Due today": "今日到期",
+  "Overdue {value}d": "已逾期 {value} 天",
+  "In {value}d": "{value} 天后",
+  "Last billed": "上次入账",
+  Amortized: "按月摊销",
+  day: "天",
+  "Cut discretionary subs (−{value}/mo)": "砍掉非刚需订阅（省 {value}/月）",
 };
 
 const formatters = {
@@ -728,7 +1001,7 @@ const formatters = {
 };
 
 const moneyFormatters = new Map<string, Intl.NumberFormat>();
-function moneyFormatter(locale: Locale, currency: DisplayCurrency) {
+function moneyFormatter(locale: Locale, currency: string) {
   const key = `${locale}:${currency}`;
   let fmt = moneyFormatters.get(key);
   if (!fmt) {
@@ -749,14 +1022,33 @@ const liquidRoleLabels: Record<string, string> = {
   CREDIT: "Credit cards",
 };
 
-function createTranslator(locale: Locale, displayCurrency: DisplayCurrency = "CNY", fxQuote?: FxQuote) {
+const DEFAULT_CATEGORY_ZH: Record<string, { en: string; zh: string }> = {
+  income: { en: "Income", zh: "收入" },
+  "expense-01": { en: "Basic", zh: "基础刚需" },
+  "expense-02": { en: "Lifestyle", zh: "生活品质" },
+  "expense-03": { en: "Health", zh: "健康医疗" },
+  "expense-04": { en: "Leisure", zh: "休闲娱乐" },
+  "expense-05": { en: "Growth", zh: "成长学习" },
+};
+
+function createTranslator(
+  locale: Locale,
+  baseCurrency = "CNY",
+  displayCurrency: string = baseCurrency,
+  fxQuote?: FxQuote,
+) {
   const { dates } = formatters[locale];
+  const baseDivisor = 10 ** fraction(baseCurrency);
+  const baseSymbol = currencySymbol(baseCurrency);
   const activeCurrency =
-    displayCurrency !== "CNY" && fxQuote?.currency === displayCurrency && fxQuote.rate > 0
+    displayCurrency !== baseCurrency &&
+    fxQuote?.base === baseCurrency &&
+    fxQuote?.currency === displayCurrency &&
+    fxQuote.rate > 0
       ? displayCurrency
-      : "CNY";
+      : baseCurrency;
   const currencyFmt = moneyFormatter(locale, activeCurrency);
-  const baseCurrencyFmt = moneyFormatter(locale, "CNY");
+  const baseCurrencyFmt = moneyFormatter(locale, baseCurrency);
   const t = (key: string, value?: string | number) => {
     const template = locale === "zh-CN" ? (zhCN[key] ?? key) : key;
     return value === undefined ? template : template.replace("{value}", () => String(value));
@@ -764,20 +1056,22 @@ function createTranslator(locale: Locale, displayCurrency: DisplayCurrency = "CN
   return {
     t,
     locale,
-    displayCurrency,
+    baseCurrency,
+    baseSymbol,
+    displayCurrency: displayCurrency as DisplayCurrency,
     activeCurrency,
     fxQuote,
     money: (minor: number) => {
-      const baseUnits = minor / 100;
-      const converted = activeCurrency === "CNY" ? baseUnits : baseUnits / fxQuote!.rate;
+      const baseUnits = minor / baseDivisor;
+      const converted = activeCurrency === baseCurrency ? baseUnits : baseUnits / fxQuote!.rate;
       return currencyFmt.format(converted);
     },
     compactMoney: (minor: number) => {
-      const baseUnits = minor / 100;
-      const converted = activeCurrency === "CNY" ? baseUnits : baseUnits / fxQuote!.rate;
+      const baseUnits = minor / baseDivisor;
+      const converted = activeCurrency === baseCurrency ? baseUnits : baseUnits / fxQuote!.rate;
       const sign = converted < 0 ? "-" : "";
       const abs = Math.abs(converted);
-      const sym = DISPLAY_CURRENCIES.find((c) => c.code === activeCurrency)?.symbol ?? "¥";
+      const sym = currencySymbol(activeCurrency);
       if (locale === "zh-CN") {
         if (abs >= 100_000_000) return `${sign}${sym}${(abs / 100_000_000).toFixed(2)}亿`;
         if (abs >= 10_000) return `${sign}${sym}${(abs / 10_000).toFixed(abs >= 100_000 ? 1 : 2)}万`;
@@ -788,10 +1082,16 @@ function createTranslator(locale: Locale, displayCurrency: DisplayCurrency = "CN
       if (abs >= 1_000) return `${sign}${sym}${(abs / 1_000).toFixed(abs >= 100_000 ? 0 : 1)}k`;
       return `${sign}${sym}${abs.toFixed(0)}`;
     },
-    baseMoney: (minor: number) => baseCurrencyFmt.format(minor / 100),
+    baseMoney: (minor: number) => baseCurrencyFmt.format(minor / baseDivisor),
     date: (iso: string) => dates.format(new Date(iso + "T00:00:00Z")),
     liquidName: (role: string) => t(liquidRoleLabels[role] ?? role[0] + role.slice(1).toLowerCase()),
-    accountName: (account: Account) => account.name,
+    accountName: (account: Account) => {
+      if (locale === "zh-CN") {
+        const localized = DEFAULT_CATEGORY_ZH[account.id];
+        if (localized && account.name === localized.en) return localized.zh;
+      }
+      return account.name;
+    },
     errorText: (message: string) => t(message),
     noticeText: (notice: Notice) =>
       typeof notice === "string"
@@ -809,25 +1109,27 @@ function createTranslator(locale: Locale, displayCurrency: DisplayCurrency = "CN
 
 type I18nValue = ReturnType<typeof createTranslator> & {
   setLocale: (locale: Locale) => void;
-  setDisplayCurrency: (currency: DisplayCurrency) => void;
+  setBaseCurrency: (currency: string) => void;
+  setDisplayCurrency: (currency: string) => void;
   fxError: boolean;
 };
 const Context = createContext<I18nValue>({
   ...createTranslator("en"),
   setLocale: () => {},
+  setBaseCurrency: () => {},
   setDisplayCurrency: () => {},
   fxError: false,
 });
 
 const validCurrencies = new Set<string>(DISPLAY_CURRENCIES.map((c) => c.code));
 
-function readCachedQuote(currency: DisplayCurrency, date: string): FxQuote | undefined {
+function readCachedQuote(base: string, currency: string, date: string): FxQuote | undefined {
   try {
-    const raw = localStorage.getItem("topaz.fxCache");
+    const raw = localStorage.getItem("topaz.fxCache.v2");
     if (!raw) return undefined;
     const parsed = JSON.parse(raw) as Record<string, FxQuote>;
-    const entry = parsed[currency];
-    if (entry?.date === date && typeof entry.rate === "number" && entry.rate > 0) return entry;
+    const entry = parsed[`${base}:${currency}`];
+    if (entry?.base === base && entry?.date === date && typeof entry.rate === "number" && entry.rate > 0) return entry;
   } catch {
     return undefined;
   }
@@ -836,10 +1138,10 @@ function readCachedQuote(currency: DisplayCurrency, date: string): FxQuote | und
 
 function writeCachedQuote(quote: FxQuote) {
   try {
-    const raw = localStorage.getItem("topaz.fxCache");
+    const raw = localStorage.getItem("topaz.fxCache.v2");
     const parsed = raw ? (JSON.parse(raw) as Record<string, FxQuote>) : {};
-    parsed[quote.currency] = quote;
-    localStorage.setItem("topaz.fxCache", JSON.stringify(parsed));
+    parsed[`${quote.base}:${quote.currency}`] = quote;
+    localStorage.setItem("topaz.fxCache.v2", JSON.stringify(parsed));
   } catch {
     // Ignore storage quota errors for optional FX cache.
   }
@@ -849,12 +1151,13 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>(() =>
     localStorage.getItem("topaz.language") === "zh-CN" ? "zh-CN" : "en",
   );
-  const [displayCurrency, setDisplayCurrencyState] = useState<DisplayCurrency>(() => {
+  const [baseCurrency, setBaseCurrencyState] = useState<string>("CNY");
+  const [displayCurrency, setDisplayCurrencyState] = useState<string>(() => {
     const saved = localStorage.getItem("topaz.displayCurrency");
-    return saved && validCurrencies.has(saved) ? (saved as DisplayCurrency) : "CNY";
+    return saved && validCurrencies.has(saved) ? saved : "CNY";
   });
   const [fxQuote, setFxQuote] = useState<FxQuote | undefined>(() =>
-    displayCurrency === "CNY" ? undefined : readCachedQuote(displayCurrency, today()),
+    displayCurrency === baseCurrency ? undefined : readCachedQuote(baseCurrency, displayCurrency, today()),
   );
   const [fxError, setFxError] = useState(false);
 
@@ -863,22 +1166,22 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   }, [locale]);
 
   useEffect(() => {
-    if (displayCurrency === "CNY") {
+    if (displayCurrency === baseCurrency) {
       setFxQuote(undefined);
       setFxError(false);
       return;
     }
     const date = today();
-    const cached = readCachedQuote(displayCurrency, date);
+    const cached = readCachedQuote(baseCurrency, displayCurrency, date);
     setFxQuote(cached);
     setFxError(false);
     let cancelled = false;
-    api<{ currency: DisplayCurrency; date: string; rate: number }>(
+    api<{ currency: string; date: string; rate: number }>(
       "fx/rate?" + new URLSearchParams({ currency: displayCurrency, date }),
     )
       .then((res) => {
         if (cancelled) return;
-        const quote = { currency: displayCurrency, date: res.date, rate: res.rate };
+        const quote: FxQuote = { base: baseCurrency, currency: res.currency, date: res.date, rate: res.rate };
         writeCachedQuote(quote);
         setFxQuote(quote);
       })
@@ -888,21 +1191,32 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [displayCurrency]);
+  }, [baseCurrency, displayCurrency]);
 
   const setLocale = (next: Locale) => {
     localStorage.setItem("topaz.language", next);
     setLocaleState(next);
   };
-  const setDisplayCurrency = (next: DisplayCurrency) => {
+  const setBaseCurrency = (next: string) => {
+    const normalized = next.trim().toUpperCase();
+    if (!normalized || normalized === baseCurrency) return;
+    setBaseCurrencyState(normalized);
+    // Keep display currency aligned with base currency unless user explicitly chose another
+    const savedDisplay = localStorage.getItem("topaz.displayCurrency");
+    if (!savedDisplay || savedDisplay === baseCurrency) {
+      setDisplayCurrencyState(normalized);
+    }
+  };
+  const setDisplayCurrency = (next: string) => {
     localStorage.setItem("topaz.displayCurrency", next);
     setDisplayCurrencyState(next);
   };
   return (
     <Context.Provider
       value={{
-        ...createTranslator(locale, displayCurrency, fxQuote),
+        ...createTranslator(locale, baseCurrency, displayCurrency, fxQuote),
         setLocale,
+        setBaseCurrency,
         setDisplayCurrency,
         fxError,
       }}

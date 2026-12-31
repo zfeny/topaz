@@ -1,4 +1,15 @@
 import { useLayoutEffect } from "react";
+import { BUILD_MODE } from "./runtime";
+
+export const USE_HASH_ROUTING = BUILD_MODE === "demo";
+
+export function currentRoute(): string {
+  if (USE_HASH_ROUTING) {
+    const hash = location.hash.replace(/^#/, "");
+    return hash.startsWith("/") ? hash : "/";
+  }
+  return location.pathname + location.search;
+}
 
 export type ScrollMode = "top" | "preserve" | "sticky";
 export type NavigateOptions = {
@@ -85,13 +96,14 @@ export function applyNavigation(url: string, opts: NavigateOptions = {}): { navI
   const prevId = currentNavId();
   saveScrollPosition(prevId, window.scrollY);
 
+  const targetUrl = USE_HASH_ROUTING ? `#${url.startsWith("/") ? url : "/" + url}` : url;
   let navId = prevId;
   if (replace) {
     const state = (history.state as Partial<NavState> | null) ?? {};
-    history.replaceState({ ...state, navId: prevId } satisfies NavState, "", url);
+    history.replaceState({ ...state, navId: prevId } satisfies NavState, "", targetUrl);
   } else {
     navId = nextNavId();
-    history.pushState({ navId, internal: true } satisfies NavState, "", url);
+    history.pushState({ navId, internal: true } satisfies NavState, "", targetUrl);
   }
 
   let pending: PendingScroll = null;

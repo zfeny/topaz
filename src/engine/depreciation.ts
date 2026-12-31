@@ -1,8 +1,8 @@
 import { eq, ne } from "drizzle-orm";
 import type { DB } from "../db";
 import { fixedAssets, type Asset } from "../db/schema";
-import { exact, getAsset, integer, ledgerDate, monthEnd, monthNumber, monthText, requireThat, validDate } from "./domain";
-import { cny, postJournalEntry, type Entry } from "./ledger";
+import { exact, getAsset, getBaseCurrency, integer, ledgerDate, monthEnd, monthNumber, monthText, requireThat, validDate } from "./domain";
+import { baseLeg, postJournalEntry, type Entry } from "./ledger";
 
 export type Terms = Pick<Asset, "purchaseDate" | "purchasePriceMinor" | "salvageValueMinor" | "usefulLifeMonths" | "deprMethod">;
 export function checkTerms(asset: Terms) {
@@ -33,26 +33,28 @@ export function monthlyCharge(asset: Terms, k: number) {
   }
   return exact(regularCharge(asset, k));
 }
-// A mid-month disposal dates its final charge on the disposal date.
-function* charges(asset: Asset, endDate: string): Generator<Entry> {
+// Each depreciation period posts on the 1st of its month (or the purchase date for the acquisition month).
+function* charges(asset: Asset, endDate: string, baseCurrency: string): Generator<Entry> {
   const first = monthNumber(asset.purchaseDate.slice(0, 7));
   const start = asset.lastDeprMonth ? monthNumber(asset.lastDeprMonth) + 1 : first;
   const end = Math.min(monthNumber(endDate.slice(0, 7)), first + asset.usefulLifeMonths - 1);
   for (let m = start; m <= end; m++) {
     const month = monthText(m);
+    const date = m === first ? asset.purchaseDate : `${month}-01`;
+    if (date > endDate) break;
     const amount = monthlyCharge(asset, m - first + 1);
-    const date = monthEnd(month);
-    yield { entryDate: date > endDate ? endDate : date, description: asset.name + " depreciation",
+    yield { entryDate: date, description: asset.name + " depreciation",
       intentType: "DEPRECIATION", cashflowType: "NON_CASH", sourceIntentJson: JSON.stringify({ assetId: asset.id, month }),
-      postings: [cny("depreciation-exp", amount), cny(asset.deprAccountId, -amount)] };
+      postings: [baseLeg(baseCurrency, "depreciation-exp", amount), baseLeg(baseCurrency, asset.deprAccountId, -amount)] };
   }
 }
 
 // Only use a schedule read under the same write transaction as its charges.
 function applyCharges(db: DB, asset: Asset, endDate: string) {
+  const baseCurrency = getBaseCurrency(db);
   let count = 0;
   let lastDeprMonth = asset.lastDeprMonth;
-  for (const entry of charges(asset, endDate)) {
+  for (const entry of charges(asset, endDate, baseCurrency)) {
     postJournalEntry(db, entry);
     lastDeprMonth = entry.entryDate.slice(0, 7);
     count++;
@@ -68,16 +70,17 @@ export function settleAsset(db: DB, asset: Asset, endDate: string) {
   }, { behavior: "immediate" });
 }
 function monthlySchedule(db: DB, yearMonth: string) {
-  const end = monthEnd(yearMonth);
   const today = ledgerDate();
-  requireThat(yearMonth <= today.slice(0, 7), "Cannot post depreciation for a future month");
-  requireThat(end <= today, "Cannot post depreciation before month end");
+  const currentMonth = today.slice(0, 7);
+  requireThat(yearMonth <= currentMonth, "Cannot post depreciation for a future month");
+  const end = yearMonth === currentMonth ? today : monthEnd(yearMonth);
   const assets = db.select().from(fixedAssets).where(ne(fixedAssets.status, "DISPOSED")).all();
   return { assets, end };
 }
 export function previewMonthlyDepreciation(db: DB, yearMonth: string) {
+  const baseCurrency = getBaseCurrency(db);
   const { assets, end } = monthlySchedule(db, yearMonth);
-  return assets.flatMap(asset => [...charges(asset, end)]);
+  return assets.flatMap(asset => [...charges(asset, end, baseCurrency)]);
 }
 export function runMonthlyDepreciation(db: DB, yearMonth: string) {
   return db.transaction(tx => {
@@ -91,6 +94,7 @@ export function processDepreciation(db: DB, yearMonth: string, dryRun = false) {
     : { entriesPosted: runMonthlyDepreciation(db, yearMonth) };
 }
 // postingsSum is the signed balance of the contra-asset account through asOfDate.
+// Month-start posting keeps ledger book value and asset valuation strictly identical.
 export function previewAssetValuation(asset: Asset, postingsSum: number, asOfDate: string) {
   validDate(asOfDate);
   requireThat(asOfDate >= asset.purchaseDate, "Valuation precedes purchase");
@@ -101,10 +105,11 @@ export function previewAssetValuation(asset: Asset, postingsSum: number, asOfDat
   const k = monthNumber(month) - monthNumber(asset.purchaseDate.slice(0, 7)) + 1;
   const firstDay = k === 1 ? Number(asset.purchaseDate.slice(8)) : 1;
   const days = BigInt(Number(monthEnd(month).slice(8)) - firstDay + 1);
-  const elapsed = BigInt(Number(asOfDate.slice(8)) - firstDay + 1);
-  const charge = BigInt(k > asset.usefulLifeMonths ? 0 : monthlyCharge(asset, k));
-  const today = charge * elapsed / days;
-  const dailyCost = exact(today - charge * (elapsed - 1n) / days);
-  const accumulatedDepreciation = Math.max(-integer(postingsSum), accumulatedThrough(asset, k - 1) + exact(today));
-  return { currentNetValue: asset.purchasePriceMinor - accumulatedDepreciation, accumulatedDepreciation, dailyCost, monthToDateCharge: exact(today) };
+  const charge = k >= 1 && k <= asset.usefulLifeMonths ? monthlyCharge(asset, k) : 0;
+  const dailyCost = charge > 0 ? exact((BigInt(charge) + days / 2n) / days) : 0;
+  const accumulatedDepreciation = Math.max(0, -integer(postingsSum));
+  const currentNetValue = integer(asset.purchasePriceMinor - accumulatedDepreciation);
+  const postedThroughMonth = asset.lastDeprMonth !== null && asset.lastDeprMonth >= month;
+  const monthToDateCharge = postedThroughMonth ? 0 : charge;
+  return { currentNetValue, accumulatedDepreciation, dailyCost, monthToDateCharge };
 }

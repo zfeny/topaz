@@ -6,10 +6,16 @@ export type ReportMarkdownOptions = {
   currencyCode?: string;
 };
 
-function defaultFormatMoney(minor: number): string {
-  const sign = minor < 0 ? "-" : "";
-  const abs = Math.abs(minor) / 100;
-  return `${sign}¥${abs.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+function defaultFormatMoney(minor: number, currency = "CNY"): string {
+  const digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  const amount = minor / 10 ** digits;
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency,
+    currencyDisplay: "narrowSymbol",
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(amount);
 }
 
 function formatPct(ratio: number | null): string {
@@ -51,8 +57,8 @@ export function formatPeriodReportMarkdown(
 ): string {
   const locale = options.locale === "zh-CN" ? "zh-CN" : "en";
   const zh = locale === "zh-CN";
-  const fmt = options.formatMoney ?? defaultFormatMoney;
   const currency = options.currencyCode ?? "CNY";
+  const fmt = options.formatMoney ?? ((minor: number) => defaultFormatMoney(minor, currency));
   const { period, summary, bridge, monthly, expenseCategories, incomeCategories, topExpenses, balanceSheet, fixedAssets } =
     report;
 

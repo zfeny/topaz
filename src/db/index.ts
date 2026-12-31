@@ -1,10 +1,9 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
+import { drizzle } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
-
-export type DB = BunSQLiteDatabase;
+export type { DB } from "./types";
 
 function restrictDbPermissions(path: string) {
   for (const suffix of ["", "-wal", "-shm"]) {

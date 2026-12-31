@@ -2,19 +2,22 @@
 
 English | [简体中文](README_zh.md)
 
-Topaz is a self-hosted personal double-entry ledger with strict CNY accounting, multi-currency wallets, foreign-currency card settlement, fixed-asset depreciation (Straight-Line & SYD), accrual & cashflow analytics, and print-ready annual/period financial reports.
+**[Try Live Interactive Demo →](https://topaz-demo.pages.dev)** *(runs 100% locally in your browser via SQLite WASM — zero server required, one-click `CNY` / `USD` sample ledger switch)*
 
-It runs as a single Bun + Hono + SQLite + React process with built-in authentication, a bilingual (EN / 简体中文) responsive web UI, an HTTP CLI, and a guarded Streamable HTTP MCP server for AI agents.
+Topaz is a self-hosted & offline-first personal double-entry ledger with configurable base currency, multi-currency wallets, foreign-currency card settlement, month-start fixed-asset depreciation (Straight-Line & SYD), recurring subscriptions with multi-month budget amortization, accrual & cashflow analytics, FIRE survival runway modeling, and print-ready financial reports.
+
+It runs as a single Bun + Hono + SQLite + React process with built-in authentication, a bilingual (EN / 简体中文) responsive web UI, an offline-first Android APK (with optional Topaz Server or E2EE WebDAV sync), an HTTP CLI, and a guarded Streamable HTTP MCP server for AI agents.
 
 ## Highlights
 
 - **Strict double-entry core**: Every transaction posts balanced integer minor-unit legs in SQLite (WAL mode) with foreign keys and atomic writes.
-- **Multi-currency & Global CNY cards**: Track native balances in any ISO-4217 currency, lock dated FX rates on entry, handle estimated foreign card spends with markup, and reconcile actual bank statements (`Settle CNY`).
-- **Fixed assets & depreciation**: Track devices and gear as capital expenditure (CapEx) instead of distorting monthly budgets, with automatic monthly Straight-Line or accelerated Sum-of-Years' Digits (SYD) depreciation strictly through completed months, disposal PnL, and interactive value curves.
+- **Configurable base currency & multi-currency wallets**: Choose any ISO-4217 base currency (including 0-decimal currencies like `JPY`) on an empty ledger via `TOPAZ_BASE_CURRENCY` or **Settings** (locked once the first journal entry exists). Track native balances in any currency, lock dated FX rates on entry, handle estimated foreign card spends with markup, and reconcile actual bank statements (`Settle`).
+- **Fixed assets & month-start depreciation**: Track devices and gear as capital expenditure (CapEx) instead of distorting monthly budgets, with automatic monthly Straight-Line or accelerated Sum-of-Years' Digits (SYD) depreciation posted on the 1st of each month (so ledger book value and asset valuation stay strictly identical with zero mid-month drift), disposal PnL, and interactive value curves.
+- **Recurring subscriptions & Fixed Monthly Burn (`/subscriptions`)**: Manage weekly, monthly, quarterly, semiannual, yearly, or custom-month subscriptions with due/trial alerts, optional auto-posting, and essential vs. discretionary tagging. Multi-month subscriptions record full cashflow on charge date (`excludeFromBudget`) while amortizing their monthly equivalent into the monthly budget bar without double-counting, and roll up with active asset depreciation into a single **Fixed Monthly Burn** baseline.
 - **Regular budget vs. one-off expenses**: Separate recurring monthly spending from extraordinary one-off outlays (`excludeFromBudget`) and CapEx while keeping full cashflow and accrual statements exact.
 - **Annual & period financial report (`/report`)**: Net worth bridge waterfall, monthly cashflow & net worth pulse, parent/child expense breakdown, comparative balance sheet with liquidity runway, fixed-asset chronicle, one-click Markdown export, and print/PDF styling.
-- **Retirement milestones (FIRE) & sinking funds (`/goals`)**: Track Lean / Standard / Coast / custom FIRE milestones from real accrual burn (regular spending + depreciation) and investable FI capital (excluding fixed-asset book value & earmarked reserves), plus consumption sinking funds with audit-ready allocation ledgers, fixed-asset replacement wear watermarks, resale proceeds nudges, and one-click `ASSET_BUY` / `EXPENSE` fulfillment.
-- **Categories & accounts**: Manage liquid accounts, non-liquid savings, investments (with native mark-to-market `INVEST_REVALUE`), and parent/child expense & income categories.
+- **Retirement milestones (FIRE), survival runway & sinking funds (`/goals`)**: Track Lean / Standard / Coast / custom FIRE milestones from real accrual burn and investable FI capital, stress-test layered layoff survival runway (liquid vs. bear-market discounted investments, expense cuts, one-click "Cut discretionary subs", severance, side-income break-even), and manage consumption sinking funds with audit-ready allocation ledgers, fixed-asset wear watermarks, and one-click `ASSET_BUY` / `EXPENSE` fulfillment.
+- **Offline-first Android app & E2EE sync**: Run the full SQLite engine locally on Android (signed APKs published on [GitHub Releases](https://github.com/zfeny/topaz/releases), Obtainium-friendly). Keep data local-only, sync with your self-hosted Topaz server, or sync through any WebDAV server with client-side **AES-256-GCM + PBKDF2-SHA256 (210k iterations)** encryption.
 - **CLI & MCP ready**: Scriptable HTTP CLI (`bin/topaz`) and Streamable HTTP MCP endpoint (`/mcp`) with dry-run previews and single-use confirmation tokens for high-value or structural writes.
 
 ## Screenshots
@@ -33,7 +36,26 @@ It runs as a single Bun + Hono + SQLite + React process with built-in authentica
 
 ## Quick Start
 
-### Option 1: Docker Compose (Recommended)
+### Option 1: Try in Browser (Zero Install)
+
+Open **[https://topaz-demo.pages.dev](https://topaz-demo.pages.dev)** — it runs the real Topaz ledger engine in-browser on SQLite WASM with pre-seeded data (switch between `CNY` and `USD` presets in the top banner, test subscriptions, depreciation, FIRE stress tests, and reset anytime).
+
+### Option 2: Docker (GHCR or Docker Compose — Recommended)
+
+Pull the multi-arch (`amd64` / `arm64`) image directly from GitHub Container Registry:
+
+```sh
+docker run -d --name topaz \
+  -p 127.0.0.1:10412:10412 \
+  -v topaz-data:/data \
+  -e TOPAZ_BASE_CURRENCY=USD \
+  -e TOPAZ_TZ_OFFSET_HOURS=0 \
+  ghcr.io/zfeny/topaz:latest
+
+docker logs topaz
+```
+
+Or build and run with Docker Compose:
 
 ```sh
 git clone https://github.com/zfeny/topaz.git
@@ -42,9 +64,9 @@ docker compose up -d
 docker compose logs topaz
 ```
 
-Open `http://127.0.0.1:10412`. On first start, Topaz creates `/data/topaz.sqlite` (`0600`), runs migrations, seeds default accounts once, and prints the generated access token once in the logs (also persisted at `/data/topaz.sqlite.auth-token` with `0600` permissions). To set your own token, uncomment `TOPAZ_AUTH_TOKEN` in `docker-compose.yml`.
+Open `http://127.0.0.1:10412`. On first start, Topaz creates `/data/topaz.sqlite` (`0600`), runs migrations, seeds default accounts once, and prints the generated access token once in the logs (also persisted at `/data/topaz.sqlite.auth-token` with `0600` permissions). To set your own token or base currency, uncomment `TOPAZ_AUTH_TOKEN` / `TOPAZ_BASE_CURRENCY` in `docker-compose.yml`.
 
-### Option 2: Run locally with Bun (1.2+)
+### Option 3: Run locally with Bun (1.2+)
 
 On a minimal Debian/Ubuntu server, make sure `git`, `curl`, `unzip`, and `ca-certificates` are installed before installing [Bun](https://bun.sh):
 
@@ -64,12 +86,16 @@ bun run build
 bun start
 ```
 
-Open `http://127.0.0.1:10412`. On first start, Topaz creates `topaz.sqlite` (auto-creating parent directories if `TOPAZ_DB` is nested), seeds default accounts once, and prints the generated access token once in stdout (also saved at `<db>.auth-token` with `0600` permissions). On startup (and every six hours thereafter), Topaz catches up any missing fixed-asset depreciation strictly through the latest completed month.
+Open `http://127.0.0.1:10412`. On startup (and every six hours thereafter), Topaz automatically catches up any due month-start fixed-asset depreciation and due `autoPost` subscriptions.
+
+### Option 4: Offline-First Android APK
+
+Download the signed `topaz-v*.apk` from [GitHub Releases](https://github.com/zfeny/topaz/releases) (also works with [Obtainium](https://github.com/ImranR98/Obtainium) for automatic updates). No server is required to get started; you can optionally enable Topaz Server sync or E2EE WebDAV sync anytime in **Settings**.
 
 ### Production Notes (Reverse Proxy, Systemd & Upgrades)
 
 - **Reverse proxy**: Topaz runs over plain HTTP (`HOST=127.0.0.1`). When terminating TLS in Nginx/Caddy/Cloudflare Tunnel, forward `Host` and `X-Forwarded-Proto: https` (used for `/mcp` origin verification and `Secure` cookies).
-- **Upgrading**: Stop Topaz, back up your SQLite file (or export JSON), run `git pull && bun install --frozen-lockfile && bun run build` (or `docker compose up -d --build`), and restart — Drizzle migrations apply automatically on startup.
+- **Upgrading**: Stop Topaz, back up your SQLite file (or export JSON), pull the new image or code (`git pull && bun install --frozen-lockfile && bun run build`), and restart — Drizzle migrations apply automatically on startup.
 
 ## Configuration
 
@@ -78,15 +104,19 @@ Open `http://127.0.0.1:10412`. On first start, Topaz creates `topaz.sqlite` (aut
 | `HOST` | `127.0.0.1` | Bind address (`0.0.0.0` in Docker) |
 | `PORT` | `10412` | HTTP listening port |
 | `TOPAZ_DB` | `topaz.sqlite` | SQLite database path (parent directories auto-created) |
-| `TOPAZ_TZ_OFFSET_HOURS` | `0` | UTC offset for depreciation and FX date cutoffs (supports fractional hours, e.g. `8`, `5.5`) |
+| `TOPAZ_BASE_CURRENCY` | `CNY` | Default ISO-4217 base currency for fresh empty ledgers (e.g. `USD`, `EUR`, `JPY`, `GBP`; also configurable in Settings before first entry) |
+| `TOPAZ_TZ_OFFSET_HOURS` | `0` | UTC offset for depreciation, subscriptions, and FX date cutoffs (supports fractional hours, e.g. `8`, `5.5`) |
 | `TOPAZ_AUTH_TOKEN` | Auto-generated (`<db>.auth-token`) | Access token protecting the web UI, `/api/*`, and `/mcp` |
 | `TOPAZ_DISABLE_AUTH` | `false` | Set `true` only when protected by an external Zero Trust gateway or isolated loopback |
-| `TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR` | `100000` | Guard threshold in CNY minor units (`0` disables the amount threshold; structural intents still require confirmation) |
-| `FX_FEED_URL` | Open ExchangeRate-API CNY feed | Override the live CNY FX feed with a compatible JSON endpoint |
+| `TOPAZ_ENABLE_MCP` | `true` | Set `false` to disable the `/mcp` endpoint when AI agent integration is not needed |
+| `TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR` | `100000` | Guard threshold in base-currency minor units (`0` disables the amount threshold; structural intents still require confirmation) |
+| `FX_FEED_URL` | Open ExchangeRate-API base-currency feed | Override the default live FX feed URL (can also switch providers in Settings) |
 
-Historical FX quotes use dated Frankfurter fixings. All API amounts use integer minor units. **Settings** stores server-side preferences (monthly budget, default payment account, default depreciation method) and includes full CSV export (with `One-off`, native foreign currency, account, and category columns) plus complete JSON backup & atomic restore.
+Online FX rate feeds default to the free public ExchangeRate-API feed for your base currency and can be switched anytime in **Settings** between ExchangeRate-API, Frankfurter (ECB), Currency-API (jsDelivr CDN), a custom public/self-hosted URL, or Manual/Offline mode. All API amounts use integer minor units. **Settings** stores server-side preferences (base currency, monthly budget, default payment account, default depreciation method, FX provider) and includes full CSV export plus complete JSON backup & atomic restore.
 
-## Access, Authentication, and MCP
+## Access, Authentication, Security & MCP
+
+See [SECURITY.md](SECURITY.md) for the security architecture and vulnerability reporting policy.
 
 Authentication is **enabled by default**:
 
@@ -163,7 +193,7 @@ bun run scripts/migrate-ezbk.ts --source /path/to/ezbookkeeping.db --target /pat
 ## Development & Verification
 
 ```sh
-bun run tsc --noEmit && bun run build && bun test
+bun run tsc --noEmit && bun run build && bun run build:demo && bun run build:mobile && bun test
 ```
 
 ## License

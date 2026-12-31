@@ -1,7 +1,7 @@
 import { and, between, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import type { DB } from "../db";
 import { accounts, fixedAssets, journalEntries, postings, type Account } from "../db/schema";
-import { exact, integer, monthNumber, monthText, requireThat, validDate } from "./domain";
+import { exact, getBaseCurrency, integer, monthNumber, monthText, requireThat, validDate } from "./domain";
 import { getAccrualReport, getBalanceSheet, getCashflowReport } from "./reports";
 
 export type BalanceSheetGroupKey =
@@ -715,7 +715,7 @@ export function getPeriodReport(db: DB, fromDate: string, toDate: string): Perio
             accountId: asset.origAccountId,
             name: asset.name,
             subtype: "FIXED_ORIG",
-            currency: "CNY",
+            currency: getBaseCurrency(tx),
             walletGroup: null,
             includeInLiquid: false,
             openingMinor: openNet,

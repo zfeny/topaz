@@ -4,6 +4,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 import type { DB } from "./db";
 import { processDepreciation } from "./engine/depreciation";
+import { ledgerDate } from "./engine/domain";
 import { guardedIntent, postGuarded } from "./guard";
 import { getAccrualReport, getBalanceSheet, getCashflowReport, getPeriodReport } from "./engine/reports";
 import { getFireSummary } from "./engine/fire";
@@ -68,7 +69,7 @@ export async function handleMcp(db: DB, request: Request, thresholdMinor: number
   server.registerTool(
     "topaz_get_reports",
     {
-      description: "Read a dated CNY report in minor units. Use report='period' for a complete financial statement with reconciled net worth bridge, monthly series, categories, and balance sheet comparison.",
+      description: "Read a dated ledger report in base-currency minor units. Use report='period' for a complete financial statement with reconciled net worth bridge, monthly series, categories, and balance sheet comparison.",
       inputSchema: {
         query: z.discriminatedUnion("report", [
           z.strictObject({ report: z.literal("cashflow"), fromDate: date, toDate: date }),
@@ -89,10 +90,13 @@ export async function handleMcp(db: DB, request: Request, thresholdMinor: number
     "topaz_get_goals_overview",
     {
       description:
-        "Read retirement/FIRE milestones (FI capital, passive coverage, projected date) and active sinking-fund goals as of the specified date.",
-      inputSchema: { asOfDate: date },
+        "Read retirement/FIRE milestones (FI capital, passive coverage, projected date) and active sinking-fund goals as of the specified date (defaults to today).",
+      inputSchema: { asOfDate: date.optional() },
     },
-    ({ asOfDate }) => result({ fire: getFireSummary(db, asOfDate), goals: listGoals(db, asOfDate) }),
+    ({ asOfDate }) => {
+      const targetDate = asOfDate ?? ledgerDate();
+      return result({ fire: getFireSummary(db, targetDate), goals: listGoals(db, targetDate) });
+    },
   );
   server.registerTool(
     "topaz_run_depreciation",

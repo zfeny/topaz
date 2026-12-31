@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  currencyStep,
   entryTotalMinor,
   fraction,
   minorUnits,
@@ -62,13 +63,13 @@ export function formatOrig(minor: number, ccy: string) {
 }
 
 export function PostingTable({ lines, accounts }: { lines: Posting[]; accounts: Account[] }) {
-  const { t, baseMoney, accountName } = useI18n();
+  const { t, baseCurrency, baseMoney, accountName } = useI18n();
   const accountNames = new Map(accounts.map((account) => [account.id, accountName(account)]));
   return (
     <div className="details">
       <div className="details-table-wrap">
         <table>
-          <caption>{t("Journal postings · CNY")}</caption>
+          <caption>{t("Journal postings · {value}", baseCurrency)}</caption>
           <thead>
             <tr>
               <th>{t("Account")}</th>
@@ -81,7 +82,7 @@ export function PostingTable({ lines, accounts }: { lines: Posting[]; accounts: 
               <tr key={p.id}>
                 <td>
                   {accountNames.get(p.accountId) ?? p.accountId}
-                  {p.origCurrency !== "CNY" && (
+                  {p.origCurrency !== baseCurrency && (
                     <small>
                       {p.origCurrency} · {t("locked rate")} {p.fxRate}
                     </small>
@@ -117,10 +118,11 @@ function isCustomDescription(text: string, category: string) {
 }
 
 export function SettlementRow({ entry, done }: { entry: Entry; done: (msg: Notice) => void }) {
-  const { t } = useI18n();
+  const { t, baseCurrency } = useI18n();
   const [settle, setSettle] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const step = currencyStep(baseCurrency);
   if (!entry.spentCurrency || entry.spentAmountMinor === null || entry.settlementStatus !== "ESTIMATED") return null;
   return (
     <>
@@ -138,11 +140,16 @@ export function SettlementRow({ entry, done }: { entry: Entry; done: (msg: Notic
             setSettle(true);
           }}
         >
-          {t("Settle CNY")}
+          {t("Settle {value}", baseCurrency)}
         </button>
       </div>
       {settle && (
-        <Modal title={t("Settle CNY")} close={() => setSettle(false)} preventBackdropClose={busy}>
+        <Modal
+          title={t("Settle {value}", baseCurrency)}
+          close={() => setSettle(false)}
+          preventBackdropClose={busy}
+          preventBackClose={busy}
+        >
           <Form
             className="entry-form"
             onSubmit={async (e) => {
@@ -152,7 +159,7 @@ export function SettlementRow({ entry, done }: { entry: Entry; done: (msg: Notic
               setError("");
               try {
                 await api("entries/" + entry.id + "/settle", {
-                  actualBaseAmountMinor: minorUnits(String(value), "CNY"),
+                  actualBaseAmountMinor: minorUnits(String(value), baseCurrency),
                 });
                 setSettle(false);
                 done("Entry settled.");
@@ -164,8 +171,8 @@ export function SettlementRow({ entry, done }: { entry: Entry; done: (msg: Notic
             }}
           >
             <label>
-              {t("Bank statement amount (CNY)")}
-              <input autoFocus required type="number" inputMode="decimal" step=".01" min=".01" name="actual" />
+              {t("Bank statement amount ({value})", baseCurrency)}
+              <input autoFocus required type="number" inputMode="decimal" step={step} min={step} name="actual" />
             </label>
             {error && <Alert>{error}</Alert>}
             <button className="primary full-mobile-btn" disabled={busy}>
@@ -393,7 +400,7 @@ export function Entries({
   emptyMode?: "month" | "filter";
   compact?: boolean;
 }) {
-  const { t, locale, money, accountName } = useI18n();
+  const { t, locale, money, accountName, baseCurrency } = useI18n();
   const [open, setOpen] = useState("");
   const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
 
@@ -446,7 +453,7 @@ export function Entries({
             </div>
             {group.items.map((entry) => {
               const cnyTotal = entryTotalMinor(entry);
-              const foreignPosting = entry.postings.find((p) => p.origCurrency !== "CNY");
+              const foreignPosting = entry.postings.find((p) => p.origCurrency !== baseCurrency);
               const origLabel =
                 entry.spentCurrency && entry.spentAmountMinor !== null
                   ? formatOrig(entry.spentAmountMinor, entry.spentCurrency)
@@ -558,7 +565,7 @@ export function LedgerView({
   setMonth: (m: string) => void;
   done: (msg: Notice) => void;
 }) {
-  const { t, locale, money, accountName } = useI18n();
+  const { t, locale, money, accountName, baseCurrency } = useI18n();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<LedgerFilter>("ALL");
   const [historyEntries, setHistoryEntries] = useState<Bootstrap["entries"] | null>(null);

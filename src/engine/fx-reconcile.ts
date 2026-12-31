@@ -2,27 +2,30 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { DB } from "../db";
 import { accounts, journalEntries, postings, type Account } from "../db/schema";
 import { convert } from "../shared/money";
-import { exact, integer } from "./domain";
+import { exact, getBaseCurrency, integer } from "./domain";
 
 const RELIEVABLE_INTENTS = new Set(["EXPENSE", "INCOME", "TRANSFER", "ASSET_BUY"]);
 const EXCLUDED_SUBTYPES = new Set<Account["subtype"]>(["FIXED_ORIG", "FIXED_DEPR"]);
 
-export function isReconcilableForeignAccount(acct: Pick<Account, "currency" | "rootType" | "subtype">): boolean {
+export function isReconcilableForeignAccount(
+  acct: Pick<Account, "currency" | "rootType" | "subtype">,
+  baseCurrency = "CNY",
+): boolean {
   return (
-    acct.currency !== "CNY" &&
+    acct.currency !== baseCurrency &&
     (acct.rootType === "ASSET" || acct.rootType === "LIABILITY") &&
     !EXCLUDED_SUBTYPES.has(acct.subtype)
   );
 }
 
-function ensureFxPnlAccount(tx: DB) {
+function ensureFxPnlAccount(tx: DB, baseCurrency: string) {
   tx.insert(accounts)
     .values({
       id: "fx-pnl",
       name: "FX Gain/Loss",
       rootType: "EQUITY",
       subtype: "UNREALIZED_PNL",
-      currency: "CNY",
+      currency: baseCurrency,
       includeInLiquid: false,
     })
     .onConflictDoNothing({ target: accounts.id })
@@ -36,6 +39,7 @@ export function computeRelievedBase(
   spotBase: number,
   curOrig: number,
   curBase: number,
+  baseCurrency = "CNY",
 ): number {
   if (origAmount < 0 && curOrig > 0 && curBase > 0) {
     const outOrig = -origAmount;
@@ -45,7 +49,7 @@ export function computeRelievedBase(
         ? curBase
         : exact((BigInt(curBase) * BigInt(relievedOrig) + BigInt(curOrig) / 2n) / BigInt(curOrig));
     const overdraftOrig = outOrig - relievedOrig;
-    const overdraftBase = overdraftOrig > 0 ? convert(overdraftOrig, currency, fxRate, true) : 0;
+    const overdraftBase = overdraftOrig > 0 ? convert(overdraftOrig, currency, fxRate, true, 0, baseCurrency) : 0;
     const walletBaseReduction = exact(BigInt(relievedBase) + BigInt(overdraftBase));
     return walletBaseReduction > 0 ? -walletBaseReduction : spotBase;
   }
@@ -59,7 +63,7 @@ export function computeRelievedBase(
         ? debtBase
         : exact((BigInt(debtBase) * BigInt(relievedOrig) + BigInt(debtOrig) / 2n) / BigInt(debtOrig));
     const excessOrig = inOrig - relievedOrig;
-    const excessBase = excessOrig > 0 ? convert(excessOrig, currency, fxRate, true) : 0;
+    const excessBase = excessOrig > 0 ? convert(excessOrig, currency, fxRate, true, 0, baseCurrency) : 0;
     const walletBaseAddition = exact(BigInt(relievedBase) + BigInt(excessBase));
     return walletBaseAddition > 0 ? walletBaseAddition : spotBase;
   }
@@ -89,16 +93,17 @@ export function reconcileForeignFx(tx: DB, accountIds: Iterable<string>) {
   const uniqueIds = [...new Set(accountIds)].filter(Boolean);
   if (uniqueIds.length === 0) return;
 
+  const baseCurrency = getBaseCurrency(tx);
   const accts = tx.select().from(accounts).where(inArray(accounts.id, uniqueIds)).all();
-  const targets = accts.filter(isReconcilableForeignAccount);
+  const targets = accts.filter((a) => isReconcilableForeignAccount(a, baseCurrency));
   if (targets.length === 0) return;
 
   for (const acct of targets) {
-    reconcileSingleForeignAccount(tx, acct);
+    reconcileSingleForeignAccount(tx, acct, baseCurrency);
   }
 }
 
-function reconcileSingleForeignAccount(tx: DB, acct: Account) {
+function reconcileSingleForeignAccount(tx: DB, acct: Account, baseCurrency: string) {
   const rows: AccountPostingRow[] = tx
     .select({
       postingId: postings.id,
@@ -176,7 +181,7 @@ function reconcileSingleForeignAccount(tx: DB, acct: Account) {
           currency: p.origCurrency,
           rootType: p.rootType,
           subtype: p.subtype,
-        }),
+        }, baseCurrency),
       );
 
       let spotBase: number;
@@ -186,13 +191,13 @@ function reconcileSingleForeignAccount(tx: DB, acct: Account) {
         spotBase = exact(-otherSum);
       } else if (r.origAmount < 0) {
         // Foreign-to-foreign transfer source leg: spot value from its own locked rate.
-        spotBase = -convert(-r.origAmount, r.origCurrency, r.fxRate, true);
+        spotBase = -convert(-r.origAmount, r.origCurrency, r.fxRate, true, 0, baseCurrency);
       } else {
         // Foreign-to-foreign transfer destination leg: spot value mirrors source leg spot value.
-        spotBase = convert(-otherForeignFund.origAmount, otherForeignFund.origCurrency, otherForeignFund.fxRate, true);
+        spotBase = convert(-otherForeignFund.origAmount, otherForeignFund.origCurrency, otherForeignFund.fxRate, true, 0, baseCurrency);
       }
 
-      const newBase = computeRelievedBase(acct.currency, r.fxRate, r.origAmount, spotBase, curOrig, curBase);
+      const newBase = computeRelievedBase(acct.currency, r.fxRate, r.origAmount, spotBase, curOrig, curBase, baseCurrency);
 
       if (newBase !== r.baseAmount) {
         tx.update(postings).set({ baseAmount: newBase }).where(eq(postings.id, r.postingId)).run();
@@ -208,7 +213,7 @@ function reconcileSingleForeignAccount(tx: DB, acct: Account) {
           tx.delete(postings).where(and(eq(postings.id, existingFx.id), eq(postings.accountId, "fx-pnl"))).run();
         }
       } else {
-        ensureFxPnlAccount(tx);
+        ensureFxPnlAccount(tx, baseCurrency);
         if (existingFx) {
           if (existingFx.baseAmount !== neededFxPnl || existingFx.origAmount !== neededFxPnl) {
             tx.update(postings)
@@ -221,7 +226,7 @@ function reconcileSingleForeignAccount(tx: DB, acct: Account) {
             .values({
               entryId: r.entryId,
               accountId: "fx-pnl",
-              origCurrency: "CNY",
+              origCurrency: baseCurrency,
               fxRate: 1,
               origAmount: neededFxPnl,
               baseAmount: neededFxPnl,
