@@ -199,10 +199,9 @@ function defaultDemoCurrency(): "CNY" | "USD" {
   try {
     const saved = localStorage.getItem("topaz.demo.currency");
     if (saved === "USD" || saved === "CNY") return saved;
-    const lang = localStorage.getItem("topaz.language") || navigator.language || "en";
-    return lang.toLowerCase().startsWith("zh") ? "CNY" : "USD";
+    return "CNY";
   } catch {
-    return "USD";
+    return "CNY";
   }
 }
 
