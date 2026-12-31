@@ -1,6 +1,6 @@
 import { convert } from "../../src/shared/money";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, ChevronDown, ChevronUp, PlusCircle, Repeat2 } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronUp, Plus, PlusCircle, Repeat2 } from "lucide-react";
 import type { Intent } from "../../src/engine/intents";
 import { intentSchema } from "../../src/inputs";
 import {
@@ -390,7 +390,19 @@ function EntryFields({
   const [excludeFromBudget, setExcludeFromBudget] = useState<boolean>(
     Boolean(saved?.excludeFromBudget ?? prefill?.excludeFromBudget),
   );
+  const [reimbursable, setReimbursable] = useState(false);
+  const [localCreatedCats, setLocalCreatedCats] = useState<Account[]>([]);
+  const [addingCat, setAddingCat] = useState(false);
+  const [newCatName, setNewCatName] = useState("");
+  const [newCatParentId, setNewCatParentId] = useState("");
+  const [addingCatBusy, setAddingCatBusy] = useState(false);
   const [expandedParentId, setExpandedParentId] = useState<string | null>(null);
+
+  const mergedAccounts = useMemo(() => {
+    if (localCreatedCats.length === 0) return accounts;
+    const ids = new Set(accounts.map((a) => a.id));
+    return [...accounts, ...localCreatedCats.filter((c) => !ids.has(c.id))];
+  }, [accounts, localCreatedCats]);
 
   const enteredAmount = sharedDraft ? sharedDraft.amount : localAmount;
   const day = sharedDraft ? sharedDraft.date : localDay;
@@ -411,7 +423,7 @@ function EntryFields({
 
   const secondaryList = useMemo(
     () =>
-      accounts.filter(
+      mergedAccounts.filter(
         (a) =>
           (!a.isArchived || a.id === saved?.otherId) &&
           (action === "TRANSFER"
@@ -420,7 +432,7 @@ function EntryFields({
               ? a.subtype === "OPERATING_EXPENSE" && (!foreignSpend || a.currency === baseCurrency)
               : a.subtype === "OPERATING_INCOME"),
       ),
-    [accounts, action, primary?.id, foreignSpend, saved?.otherId, baseCurrency],
+    [mergedAccounts, action, primary?.id, foreignSpend, saved?.otherId, baseCurrency],
   );
 
   const hasOther = ["INCOME", "EXPENSE", "TRANSFER"].includes(action);
@@ -481,6 +493,8 @@ function EntryFields({
       if (!saved?.excludeFromBudget) {
         setExcludeFromBudget(false);
       }
+      setReimbursable(false);
+      setAddingCat(false);
     }
     if (!hasOther || saved?.otherId) return;
     if (actionChanged) {
@@ -608,7 +622,7 @@ function EntryFields({
       if (!denomination || (!historical && !primary)) {
         throw new Error("Choose the accounts for this entry.");
       }
-      if (hasOther && !other) {
+      if (hasOther && !(action === "EXPENSE" && reimbursable && !initialEntry) && !other) {
         throw new Error(action === "TRANSFER" ? "Choose the accounts for this entry." : "Choose a category for this entry.");
       }
       const amount = minorUnits(enteredAmount.trim(), denomination);
@@ -645,14 +659,38 @@ function EntryFields({
       let intent: Intent;
       switch (action) {
         case "EXPENSE":
-          intent = {
-            ...meta,
-            type: action,
-            paymentAccountId: primary!.id,
-            expenseAccountId: other!.id,
-            ...(excludeFromBudget && { excludeFromBudget: true }),
-            ...spend,
-          };
+          if (reimbursable && !initialEntry) {
+            if (foreignSpend) {
+              throw new Error(t("Reimbursable advances require booking in the account's native currency."));
+            }
+            let receivable = mergedAccounts.find(
+              (a) => !a.isArchived && a.subtype === "RECEIVABLE" && a.currency === primary!.currency,
+            ) ?? mergedAccounts.find((a) => !a.isArchived && a.subtype === "RECEIVABLE");
+            if (!receivable) {
+              receivable = await api<Account>("accounts", {
+                name: t("Reimbursements"),
+                subtype: "RECEIVABLE",
+                currency: primary!.currency,
+              });
+            }
+            intent = {
+              ...meta,
+              type: "TRANSFER",
+              fromAccountId: primary!.id,
+              toAccountId: receivable.id,
+              amountMinor: amount,
+              fxRate,
+            };
+          } else {
+            intent = {
+              ...meta,
+              type: action,
+              paymentAccountId: primary!.id,
+              expenseAccountId: other!.id,
+              ...(excludeFromBudget && { excludeFromBudget: true }),
+              ...spend,
+            };
+          }
           break;
         case "INCOME":
           intent = {
@@ -733,6 +771,7 @@ function EntryFields({
         setCurrencyWarning("");
         if (keepOpen) {
           setExcludeFromBudget(false);
+          setReimbursable(false);
         }
         done("Entry saved.", {
           action,
@@ -871,7 +910,7 @@ function EntryFields({
       </div>
 
       {/* Collapsible Parent -> Child category picker for Expense / Income */}
-      {useCategoryChips && (
+      {useCategoryChips && !(action === "EXPENSE" && reimbursable && !initialEntry) && (
         <fieldset className="category-chips-fieldset">
           <legend>
             {t("Category")}
@@ -940,7 +979,112 @@ function EntryFields({
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  className="cat-chip cat-add-chip"
+                  onClick={() => {
+                    setAddingCat((v) => !v);
+                    setNewCatParentId(expandedParentId ?? "");
+                    setNewCatName("");
+                  }}
+                >
+                  <Plus size={13} />
+                  <span>{t("New category")}</span>
+                </button>
               </div>
+              {addingCat && (
+                <div className="inline-cat-creator">
+                  <input
+                    type="text"
+                    value={newCatName}
+                    placeholder={t("Category name")}
+                    onChange={(e) => setNewCatName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const trimmed = newCatName.trim();
+                        if (!trimmed || addingCatBusy) return;
+                        setAddingCatBusy(true);
+                        api<Account>("accounts", {
+                          name: trimmed,
+                          subtype: action === "INCOME" ? "OPERATING_INCOME" : "OPERATING_EXPENSE",
+                          currency: baseCurrency,
+                          ...(newCatParentId ? { parentId: newCatParentId } : {}),
+                        })
+                          .then((created) => {
+                            const nextAcct: Account = {
+                              ...created,
+                              origBalanceMinor: 0,
+                              baseBalanceMinor: 0,
+                            };
+                            setLocalCreatedCats((prev) => [...prev, nextAcct]);
+                            setOtherId(created.id);
+                            setAddingCat(false);
+                            setNewCatName("");
+                            setExpandedParentId(null);
+                          })
+                          .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+                          .finally(() => setAddingCatBusy(false));
+                      }
+                    }}
+                  />
+                  <select
+                    className="csv-inline-select"
+                    value={newCatParentId}
+                    onChange={(e) => setNewCatParentId(e.target.value)}
+                    aria-label={t("Parent category (optional)")}
+                  >
+                    <option value="">{t("Top-level category")}</option>
+                    {categoryTree.roots.map(({ account: r }) => (
+                      <option key={r.id} value={r.id}>
+                        {accountName(r)}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={addingCatBusy || !newCatName.trim()}
+                    onClick={async () => {
+                      const trimmed = newCatName.trim();
+                      if (!trimmed) return;
+                      setAddingCatBusy(true);
+                      setError("");
+                      try {
+                        const created = await api<Account>("accounts", {
+                          name: trimmed,
+                          subtype: action === "INCOME" ? "OPERATING_INCOME" : "OPERATING_EXPENSE",
+                          currency: baseCurrency,
+                          ...(newCatParentId ? { parentId: newCatParentId } : {}),
+                        });
+                        const nextAcct: Account = {
+                          ...created,
+                          origBalanceMinor: 0,
+                          baseBalanceMinor: 0,
+                        };
+                        setLocalCreatedCats((prev) => [...prev, nextAcct]);
+                        setOtherId(created.id);
+                        setAddingCat(false);
+                        setNewCatName("");
+                        setExpandedParentId(null);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setAddingCatBusy(false);
+                      }
+                    }}
+                  >
+                    {addingCatBusy ? t("Saving…") : t("Add")}
+                  </button>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() => setAddingCat(false)}
+                  >
+                    {t("Cancel")}
+                  </button>
+                </div>
+              )}
               {expandedRoot && (
                 <div
                   className="cat-child-tray"
@@ -1037,15 +1181,31 @@ function EntryFields({
       {/* One-off / extraordinary expense toggle (excludes from daily budget bar while keeping full cashflow real) */}
       {action === "EXPENSE" && (
         <div className="oneoff-toggle-wrap">
-          <label className="toggle-row">
-            <input
-              type="checkbox"
-              checked={excludeFromBudget}
-              onChange={(e) => setExcludeFromBudget(e.target.checked)}
-            />
-            <span>{t("Exclude from daily budget (one-off / extraordinary)")}</span>
-          </label>
-          {showOneOffNudge && (
+          {!reimbursable && (
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={excludeFromBudget}
+                onChange={(e) => setExcludeFromBudget(e.target.checked)}
+              />
+              <span>{t("Exclude from daily budget (one-off / extraordinary)")}</span>
+            </label>
+          )}
+          {!initialEntry && !foreignSpend && (
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={reimbursable}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setReimbursable(checked);
+                  if (checked) setExcludeFromBudget(false);
+                }}
+              />
+              <span>{t("Mark as reimbursable advance (books to Receivable, won't affect budget)")}</span>
+            </label>
+          )}
+          {!reimbursable && showOneOffNudge && (
             <div className="oneoff-nudge" role="status">
               <span>{t("Large amount (≥50% of monthly budget) — mark as one-off?")}</span>
               <button

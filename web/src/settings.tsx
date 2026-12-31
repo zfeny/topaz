@@ -50,6 +50,7 @@ import {
 } from "./runtime";
 import type { SyncStrategy } from "../../src/sync/protocol";
 import { Alert, Form, Modal, Select } from "./ui";
+import { CsvImportModal } from "./csv-import";
 
 export type SettingsSection = "preferences" | "exchange" | "sync" | "system";
 
@@ -292,6 +293,7 @@ export function Settings({
   } | null>(null);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restoreError, setRestoreError] = useState("");
+  const [csvImportOpen, setCsvImportOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const sqliteInputRef = useRef<HTMLInputElement>(null);
   const version = useLoad("version", serverVersion);
@@ -871,6 +873,10 @@ export function Settings({
           )}
           {exportError && <Alert>{exportError}</Alert>}
           <div className="settings-actions">
+            <button type="button" className="secondary" disabled={exportBusy} onClick={() => setCsvImportOpen(true)}>
+              <Upload size={14} />
+              {t("Import Statement CSV")}
+            </button>
             <button type="button" className="secondary" disabled={exportBusy} onClick={() => exportData("csv")}>
               <Download size={14} />
               {t("Export Transactions CSV")}
@@ -922,6 +928,16 @@ export function Settings({
               </>
             )}
           </div>
+          {csvImportOpen && (
+            <CsvImportModal
+              accounts={accounts}
+              close={() => setCsvImportOpen(false)}
+              done={(msg) => {
+                setCsvImportOpen(false);
+                done(msg);
+              }}
+            />
+          )}
           {restoreCandidate && (
             <Modal
               title={t("Restore JSON Backup")}

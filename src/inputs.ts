@@ -17,6 +17,7 @@ const terms = { name, salvageValueMinor: z.int().nonnegative(),
 const disposal = { ...meta, receiptAccountId: id, proceedsMinor: z.int().nonnegative(), fxRate: rate };
 export const intentSchema = z.union([
   z.strictObject({ ...meta, type: z.literal("EXPENSE"), ...spend, paymentAccountId: id, expenseAccountId: id, excludeFromBudget: z.boolean().optional() }).refine(validSpend, spendMessage),
+  z.strictObject({ ...meta, type: z.literal("EXPENSE_REFUND"), ...money, receiptAccountId: id, expenseAccountId: id, excludeFromBudget: z.boolean().optional() }),
   z.strictObject({ ...meta, type: z.literal("INCOME"), ...money, receiptAccountId: id, incomeAccountId: id }),
   z.strictObject({ ...meta, type: z.literal("TRANSFER"), ...money, fromAccountId: id, toAccountId: id, toFxRate: rate }),
   z.strictObject({ ...meta, type: z.literal("ASSET_BUY"), ...spend, paymentAccountId: id, asset: z.strictObject(terms) }).refine(validSpend, spendMessage),

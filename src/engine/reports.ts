@@ -18,7 +18,7 @@ export function getCashflowReport(db: DB, fromDate: string, toDate: string) {
     flow: journalEntries.cashflowType,
     excluded: journalEntries.excludeFromBudget,
     amount,
-    outflow: sql<number>`sum(case when ${postings.baseAmount} < 0 then -${postings.baseAmount} else 0 end)`,
+    outflow: sql<number>`sum(case when ${journalEntries.intentType} = 'EXPENSE_REFUND' then -${postings.baseAmount} when ${postings.baseAmount} < 0 then -${postings.baseAmount} else 0 end)`,
   }).from(postings)
     .innerJoin(journalEntries, byEntry).innerJoin(accounts, byAccount).where(and(period(fromDate, toDate),
       inArray(journalEntries.cashflowType, ["OPERATING", "CAPEX", "ASSET_DISPOSE_CASH"]),
@@ -46,7 +46,7 @@ export function getAccrualReport(db: DB, fromDate: string, toDate: string) {
     amount,
   }).from(postings)
     .innerJoin(journalEntries, byEntry).innerJoin(accounts, byAccount).where(and(period(fromDate, toDate),
-      inArray(journalEntries.intentType, ["EXPENSE", "INCOME", "DEPRECIATION", "ASSET_DISPOSE"]),
+      inArray(journalEntries.intentType, ["EXPENSE", "EXPENSE_REFUND", "INCOME", "DEPRECIATION", "ASSET_DISPOSE"]),
       inArray(accounts.subtype, ["OPERATING_INCOME", "OPERATING_EXPENSE", "DEPRECIATION_EXP", "DISPOSAL_PNL"])))
     .groupBy(accounts.subtype, journalEntries.excludeFromBudget).all();
   const report = { operatingIncome: 0, operatingExpense: 0, regularExpense: 0, extraordinaryExpense: 0, depreciation: 0, disposalPnl: 0 };

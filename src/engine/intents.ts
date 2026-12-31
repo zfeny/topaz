@@ -15,6 +15,7 @@ type Spend = { actualBaseAmountMinor?: number; amountMinor?: number; fxRate?: nu
 type AssetInput = Pick<Terms, "deprMethod" | "usefulLifeMonths" | "salvageValueMinor"> & { name: string };
 export type Intent = Meta & (
   | ({ type: "EXPENSE"; paymentAccountId: string; expenseAccountId: string; excludeFromBudget?: boolean; subscriptionId?: string } & Spend)
+  | ({ type: "EXPENSE_REFUND"; receiptAccountId: string; expenseAccountId: string; excludeFromBudget?: boolean } & Money)
   | ({ type: "INCOME"; receiptAccountId: string; incomeAccountId: string } & Money)
   | ({ type: "TRANSFER"; fromAccountId: string; toAccountId: string; toFxRate?: number } & Money)
   | ({ type: "ASSET_BUY"; paymentAccountId: string; asset: AssetInput } & Spend)
@@ -61,7 +62,7 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
     const base = (accountId: string, baseAmount: number) => baseLeg(baseCurrency, accountId, baseAmount);
     const foreignSpend = "paymentAccountId" in intent && intent.spentCurrency !== undefined && intent.spentCurrency !== baseCurrency;
     const post = (flow: Entry["cashflowType"], lines: Line[], asset?: Asset) => {
-      const excludeFromBudget = intent.type === "EXPENSE" ? Boolean(intent.excludeFromBudget) : false;
+      const excludeFromBudget = intent.type === "EXPENSE" || intent.type === "EXPENSE_REFUND" ? Boolean(intent.excludeFromBudget) : false;
       const entry = postJournalEntry(tx, { id: entryId, entryDate: date, description: intent.description, intentType: intent.type,
         excludeFromBudget,
         ...(intent.type === "EXPENSE" && intent.subscriptionId ? { subscriptionId: intent.subscriptionId } : {}),
@@ -105,6 +106,11 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
         const expense = account(intent.expenseAccountId, ["OPERATING_EXPENSE"]);
         requireThat(!foreignSpend || expense.currency === baseCurrency, `Foreign card spending requires a ${baseCurrency} expense category`);
         return post("OPERATING", [opposite(payment, expense), payment]);
+      }
+      case "EXPENSE_REFUND": {
+        const receipt = leg(account(intent.receiptAccountId), intent.amountMinor, intent.fxRate);
+        const expense = account(intent.expenseAccountId, ["OPERATING_EXPENSE"]);
+        return post("OPERATING", [receipt, opposite(receipt, expense)]);
       }
       case "INCOME": {
         const receipt = leg(account(intent.receiptAccountId), intent.amountMinor, intent.fxRate);
@@ -246,7 +252,7 @@ export function setEntryBudgetExclusion(db: DB, id: string, excludeFromBudget: b
   return db.transaction(tx => {
     const entry = tx.select().from(journalEntries).where(eq(journalEntries.id, id)).get();
     if (!entry) throw new NotFound("Entry does not exist");
-    requireThat(entry.intentType === "EXPENSE", "Only expense entries can be excluded from daily budget");
+    requireThat(entry.intentType === "EXPENSE" || entry.intentType === "EXPENSE_REFUND", "Only expense entries can be excluded from daily budget");
     let sourceIntentJson = entry.sourceIntentJson;
     if (sourceIntentJson) {
       try {

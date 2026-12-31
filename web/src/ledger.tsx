@@ -9,14 +9,18 @@ import {
   ChevronRight,
   Clock,
   Layers3,
+  RotateCcw,
   Search,
+  Upload,
   X,
 } from "lucide-react";
 import {
   api,
   currencyStep,
+  decimalAmount,
   entryTotalMinor,
   fraction,
+  funds,
   minorUnits,
   names,
   today,
@@ -27,8 +31,9 @@ import {
   type Posting,
 } from "./data";
 import { useI18n, type Notice } from "./i18n";
+import { CsvImportModal } from "./csv-import";
 import { EntryForm } from "./entry";
-import { Alert, Form, Modal } from "./ui";
+import { Alert, Form, Modal, Select } from "./ui";
 
 const DEFAULT_DESCRIPTIONS = new Set([
   "expense",
@@ -185,17 +190,211 @@ export function SettlementRow({ entry, done }: { entry: Entry; done: (msg: Notic
   );
 }
 
+function RefundExpenseModal({
+  entry,
+  accounts,
+  close,
+  done,
+}: {
+  entry: Entry & { postings?: Posting[] };
+  accounts: Account[];
+  close: () => void;
+  done: (msg: Notice) => void;
+}) {
+  const { t, accountName, baseCurrency } = useI18n();
+  const parsedIntent = useMemo(() => {
+    try {
+      return JSON.parse(entry.sourceIntentJson) as {
+        paymentAccountId?: string;
+        expenseAccountId?: string;
+        amountMinor?: number;
+        spentAmountMinor?: number;
+        spentCurrency?: string;
+        actualBaseAmountMinor?: number;
+      };
+    } catch {
+      return {};
+    }
+  }, [entry.sourceIntentJson]);
+
+  const fundList = useMemo(() => accounts.filter((a) => funds(a) && !a.isArchived), [accounts]);
+  const defaultReceiptId =
+    (parsedIntent.paymentAccountId && fundList.some((a) => a.id === parsedIntent.paymentAccountId)
+      ? parsedIntent.paymentAccountId
+      : fundList[0]?.id) ?? "";
+  const [receiptAccountId, setReceiptAccountId] = useState(defaultReceiptId);
+  const receiptAccount = fundList.find((a) => a.id === receiptAccountId);
+  const refundCurrency = receiptAccount?.currency ?? baseCurrency;
+
+  const initialMinor = useMemo(() => {
+    if (entry.postings && receiptAccount) {
+      const leg = entry.postings.find((p) => p.accountId === receiptAccount.id && p.origAmount < 0);
+      if (leg) return Math.abs(leg.origAmount);
+    }
+    if (parsedIntent.actualBaseAmountMinor && refundCurrency === baseCurrency) {
+      return parsedIntent.actualBaseAmountMinor;
+    }
+    if (parsedIntent.amountMinor) return parsedIntent.amountMinor;
+    if (entry.postings) {
+      const exp = entry.postings.find((p) => p.baseAmount > 0);
+      if (exp) return exp.baseAmount;
+    }
+    return 0;
+  }, [entry.postings, receiptAccount, parsedIntent, refundCurrency, baseCurrency]);
+
+  const [amount, setAmount] = useState(() => (initialMinor > 0 ? decimalAmount(initialMinor, refundCurrency) : ""));
+  const [refundDate, setRefundDate] = useState(() => today());
+  const [description, setDescription] = useState(() =>
+    t("Refund: {value}", entryDescriptionText(entry, t)),
+  );
+  const [excludeFromBudget, setExcludeFromBudget] = useState(Boolean(entry.excludeFromBudget));
+  const [fxRate, setFxRate] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const expenseAccount = accounts.find((a) => a.id === parsedIntent.expenseAccountId);
+  const step = currencyStep(refundCurrency);
+
+  return (
+    <Modal title={t("Record expense refund")} close={close} preventBackdropClose={busy} preventBackClose={busy}>
+      <Form
+        className="entry-form"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (!receiptAccountId || !parsedIntent.expenseAccountId) {
+            setError(t("Missing account or expense category."));
+            return;
+          }
+          setBusy(true);
+          setError("");
+          try {
+            const minor = minorUnits(amount.trim(), refundCurrency);
+            if (minor <= 0) throw new Error(t("Amount must be greater than 0"));
+            const parsedRate = fxRate.trim() ? Number(fxRate.trim()) : undefined;
+            if (parsedRate !== undefined && (!Number.isFinite(parsedRate) || parsedRate <= 0)) {
+              throw new Error(t("Enter a valid positive exchange rate."));
+            }
+            await api("intents", {
+              type: "EXPENSE_REFUND",
+              entryDate: refundDate,
+              description: description.trim() || t("Expense refund"),
+              receiptAccountId,
+              expenseAccountId: parsedIntent.expenseAccountId,
+              amountMinor: minor,
+              ...(parsedRate !== undefined && { fxRate: parsedRate }),
+              ...(excludeFromBudget && { excludeFromBudget: true }),
+            });
+            done("Refund recorded.");
+            close();
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <p className="sub">
+          {t(
+            "Offsets the original expense category and budget directly without inflating income.",
+          )}
+        </p>
+        {expenseAccount && (
+          <div className="refund-category-pill">
+            <span>{t("Offset category")}</span>
+            <strong>{accountName(expenseAccount)}</strong>
+          </div>
+        )}
+        <div className="form-grid">
+          <label>
+            {t("Refund amount ({value})", refundCurrency)}
+            <input
+              autoFocus
+              required
+              type="number"
+              inputMode="decimal"
+              step={step}
+              min={step}
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+            />
+          </label>
+          <label>
+            {t("Refund date")}
+            <input
+              required
+              type="date"
+              value={refundDate}
+              onChange={(e) => setRefundDate(e.target.value)}
+            />
+          </label>
+        </div>
+        <label>
+          {t("Refunded to")}
+          <Select
+            value={receiptAccountId}
+            onChange={setReceiptAccountId}
+            options={fundList.map((a) => ({
+              value: a.id,
+              label: accountName(a),
+              meta: a.currency,
+            }))}
+          />
+        </label>
+        {refundCurrency !== baseCurrency && (
+          <label>
+            {t("Exchange rate ({value})", `${refundCurrency} → ${baseCurrency}`)}
+            <input
+              type="number"
+              inputMode="decimal"
+              step="any"
+              min="0"
+              placeholder={t("Automatic")}
+              value={fxRate}
+              onChange={(e) => setFxRate(e.target.value)}
+            />
+          </label>
+        )}
+        <label>
+          {t("Description")}
+          <input
+            required
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </label>
+        <label className="toggle-row">
+          <input
+            type="checkbox"
+            checked={excludeFromBudget}
+            onChange={(e) => setExcludeFromBudget(e.target.checked)}
+          />
+          <span>{t("Exclude from daily budget (one-off / extraordinary)")}</span>
+        </label>
+        {error && <Alert>{error}</Alert>}
+        <div className="form-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={close}>
+            {t("Cancel")}
+          </button>
+          <button type="submit" className="primary" disabled={busy}>
+            {busy ? t("Saving…") : t("Save refund")}
+          </button>
+        </div>
+      </Form>
+    </Modal>
+  );
+}
+
 export function EntryActions({
   entry,
   accounts,
   done,
 }: {
-  entry: Entry;
+  entry: Entry & { postings?: Posting[] };
   accounts: Account[];
   done: (msg: Notice) => void;
 }) {
   const { t } = useI18n();
-  const [mode, setMode] = useState<"edit" | "delete" | null>(null);
+  const [mode, setMode] = useState<"edit" | "delete" | "refund" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   if (entry.intentType === "DEPRECIATION") return null;
@@ -249,7 +448,18 @@ export function EntryActions({
         </>
       ) : (
         <>
-          {entry.intentType === "EXPENSE" && (
+          {entry.intentType === "EXPENSE" && entry.sourceIntentJson && (
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => setMode("refund")}
+            >
+              <RotateCcw size={13} />
+              {t("Refund")}
+            </button>
+          )}
+          {(entry.intentType === "EXPENSE" || entry.intentType === "EXPENSE_REFUND") && (
             <button
               type="button"
               className="secondary"
@@ -261,7 +471,8 @@ export function EntryActions({
           )}
           {entry.sourceIntentJson &&
             entry.intentType !== "ASSET_DISPOSE" &&
-            entry.intentType !== "ASSET_REVALUE" && (
+            entry.intentType !== "ASSET_REVALUE" &&
+            entry.intentType !== "EXPENSE_REFUND" && (
             <button type="button" className="secondary" onClick={() => setMode("edit")}>
               {t("Edit")}
             </button>
@@ -271,7 +482,17 @@ export function EntryActions({
           </button>
         </>
       )}
-      {mode === "edit" && entry.intentType !== "ASSET_REVALUE" && (
+      {mode === "refund" && entry.intentType === "EXPENSE" && (
+        <RefundExpenseModal
+          entry={entry}
+          accounts={accounts}
+          close={() => setMode(null)}
+          done={done}
+        />
+      )}
+      {mode === "edit" &&
+        entry.intentType !== "ASSET_REVALUE" &&
+        entry.intentType !== "EXPENSE_REFUND" && (
         <Modal title={t("Edit entry")} close={() => setMode(null)} preventBackdropClose>
           <EntryForm
             action={entry.intentType}
@@ -307,6 +528,18 @@ export function summarizeEntry(
       account: labelOf(pay?.acct),
       tone: "expense" as const,
       sign: "" as const,
+    };
+  }
+  if (entry.intentType === "EXPENSE_REFUND") {
+    const cat = legs.find((l) => l.acct?.subtype === "OPERATING_EXPENSE");
+    const rec = legs.find(
+      (l) => l.posting.accountId !== "fx-pnl" && l.acct?.subtype !== "OPERATING_EXPENSE" && l.posting.baseAmount > 0,
+    );
+    return {
+      category: cat?.acct ? `${labelOf(cat.acct)} · ${t("Refund")}` : t(names.EXPENSE_REFUND),
+      account: labelOf(rec?.acct),
+      tone: "income" as const,
+      sign: "+" as const,
     };
   }
   if (entry.intentType === "INCOME") {
@@ -484,11 +717,13 @@ export function Entries({
               const Icon =
                 entry.intentType === "INCOME"
                   ? ArrowDownLeft
-                  : entry.intentType === "EXPENSE"
-                    ? ArrowUpRight
-                    : entry.intentType === "TRANSFER"
-                      ? ArrowRightLeft
-                      : Layers3;
+                  : entry.intentType === "EXPENSE_REFUND"
+                    ? RotateCcw
+                    : entry.intentType === "EXPENSE"
+                      ? ArrowUpRight
+                      : entry.intentType === "TRANSFER"
+                        ? ArrowRightLeft
+                        : Layers3;
               const isOpen = open === entry.id;
 
               return (
@@ -586,6 +821,7 @@ export function LedgerView({
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const [importOpen, setImportOpen] = useState(false);
 
   const { entries, accounts, cashflow } = data;
   const spend = cashflow.regularSpend;
@@ -606,14 +842,14 @@ export function LedgerView({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return sourceEntries.filter((entry) => {
-      if (filter === "EXPENSE" && entry.intentType !== "EXPENSE") return false;
+      if (filter === "EXPENSE" && entry.intentType !== "EXPENSE" && entry.intentType !== "EXPENSE_REFUND") return false;
       if (filter === "INCOME" && entry.intentType !== "INCOME") return false;
       if (filter === "TRANSFER" && entry.intentType !== "TRANSFER") return false;
       if (filter === "ESTIMATED" && entry.settlementStatus !== "ESTIMATED") return false;
       if (filter === "ONEOFF" && !entry.excludeFromBudget) return false;
       if (
         filter === "OTHER" &&
-        ["EXPENSE", "INCOME", "TRANSFER"].includes(entry.intentType)
+        ["EXPENSE", "EXPENSE_REFUND", "INCOME", "TRANSFER"].includes(entry.intentType)
       )
         return false;
       if (!q) return true;
@@ -808,9 +1044,15 @@ export function LedgerView({
         <section className="panel activity">
           <div className="section-heading">
             <h2>{t("Journal entries")}</h2>
-            <span className="sub">
-              {filtered.length === 1 ? t("1 entry") : t("{value} entries", filtered.length)}
-            </span>
+            <div className="ledger-head-actions">
+              <button type="button" className="secondary compact-import-btn" onClick={() => setImportOpen(true)}>
+                <Upload size={14} />
+                {t("Import CSV")}
+              </button>
+              <span className="sub">
+                {filtered.length === 1 ? t("1 entry") : t("{value} entries", filtered.length)}
+              </span>
+            </div>
           </div>
           <Entries
             entries={filtered}
@@ -839,6 +1081,16 @@ export function LedgerView({
           )}
         </section>
       </div>
+      {importOpen && (
+        <CsvImportModal
+          accounts={accounts}
+          close={() => setImportOpen(false)}
+          done={(msg) => {
+            setImportOpen(false);
+            done(msg);
+          }}
+        />
+      )}
     </div>
   );
 }

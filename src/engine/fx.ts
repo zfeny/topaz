@@ -257,7 +257,7 @@ export async function prepareIntent(db: DB, intent: Intent) {
   const other =
     intent.type === "TRANSFER"
       ? intent.toAccountId
-      : intent.type === "EXPENSE"
+      : intent.type === "EXPENSE" || intent.type === "EXPENSE_REFUND"
         ? intent.expenseAccountId
         : intent.type === "INCOME"
           ? intent.incomeAccountId

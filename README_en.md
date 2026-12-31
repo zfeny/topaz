@@ -10,7 +10,8 @@ It runs as a single Bun + Hono + SQLite + React process with built-in authentica
 
 ## Highlights
 
-- **Strict double-entry core**: Every transaction posts balanced integer minor-unit legs in SQLite (WAL mode) with foreign keys and atomic writes.
+- **Strict double-entry core & expense refunds**: Every transaction posts balanced integer minor-unit legs in SQLite (WAL mode) with foreign keys and atomic writes. First-class **Expense Refund (`EXPENSE_REFUND`)** offsets the original expense category and monthly budget directly without inflating income.
+- **One-click balance reconciliation, reimbursements & CSV statement import**: Reconcile checking, cash, credit card, loan, or receivable accounts to their real balance anytime (booking the delta to monthly cashflow or opening equity), track reimbursable advances via `RECEIVABLE` accounts with one-click reimbursement settlement, and bulk-import **WeChat Pay, Alipay, or generic CSV statements** (auto UTF-8 / GB18030 decoding, category guessing, duplicate detection, inline row editing, and atomic batch posting).
 - **Configurable base currency & multi-currency wallets**: Choose any ISO-4217 base currency (including 0-decimal currencies like `JPY`) on an empty ledger via `TOPAZ_BASE_CURRENCY` or **Settings** (locked once the first journal entry exists). Track native balances in any currency, lock dated FX rates on entry, handle estimated foreign card spends with markup, and reconcile actual bank statements (`Settle`).
 - **Fixed assets, market valuation & month-start depreciation**: Track depreciating gear as CapEx with automatic Straight-Line or accelerated SYD depreciation posted on the 1st of each month (zero mid-month drift), track appreciating or market-priced assets like homes and gold as **Market-Valued** (no depreciation), and **calibrate current market price** (`ASSET_REVALUE`) on any asset anytime via unrealized PnL without distorting cashflow or daily budget.
 - **Long-term liabilities (`LOAN`)**: Track mortgages and auto loans separately from revolving credit cards — excluded from liquid runway and FIRE investable capital, included in net worth and comparative balance sheets, with clean principal-transfer vs. interest-expense splitting.
@@ -27,7 +28,7 @@ It runs as a single Bun + Hono + SQLite + React process with built-in authentica
 | --- | --- |
 | ![Overview](docs/screenshots/01-overview.png) | ![Financial Report](docs/screenshots/02-report.png) |
 
-| Ledger & Card Settlement | Fixed-Asset Value Curve & Schedule |
+| Ledger, CSV Import & Card Settlement | Fixed Assets, Depreciation & Market Calibration |
 | --- | --- |
 | ![Ledger](docs/screenshots/03-ledger.png) | ![Fixed Assets Schedule](docs/screenshots/04-fixed-assets-schedule.png) |
 

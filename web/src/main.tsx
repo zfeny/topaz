@@ -798,8 +798,8 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
                 onClick={() => setDemoMenuOpen(true)}
                 aria-label={t("Interactive Demo")}
               >
-                <Sparkles size={13} />
-                <span>{t("Demo")}</span>
+                <Sparkles size={12} />
+                <span>{locale === "zh-CN" ? "演示" : "Demo"}</span>
               </button>
             )}
             {showMonthPicker && (

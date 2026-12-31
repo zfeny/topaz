@@ -49,7 +49,7 @@ export function postJournalEntry(db: DB, entry: Entry) {
     requireThat(sum === 0n, "Base amounts must sum to zero");
     for (const p of lines) {
       integer(p.origAmount);
-      if (["INCOME", "EXPENSE", "TRANSFER", "ASSET_BUY"].includes(header.intentType)) {
+      if (["INCOME", "EXPENSE", "EXPENSE_REFUND", "TRANSFER", "ASSET_BUY"].includes(header.intentType)) {
         requireThat(p.baseAmount !== 0 && Math.sign(p.origAmount) === Math.sign(p.baseAmount),
           "Payment postings need nonzero amounts with matching signs");
       }

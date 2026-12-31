@@ -1,6 +1,6 @@
 {
   "name": "topaz",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -15,7 +15,8 @@
     "build": "vite build --config web/vite.config.ts",
     "build:demo": "VITE_TOPAZ_MODE=demo vite build --config web/vite.config.ts",
     "build:mobile": "VITE_TOPAZ_MODE=mobile vite build --config web/vite.config.ts",
-    "cap:sync": "bun run build:mobile && bunx cap sync android"
+    "cap:sync": "bun run build:mobile && bunx cap sync android",
+    "test:android:x99": "./scripts/test-android-x99.sh"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.3.1",

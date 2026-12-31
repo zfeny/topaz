@@ -366,6 +366,38 @@ export function registerApiRoutes(app: Hono, db: DB) {
   }
 
   app.post("/api/intents", async c => c.json(await writeIntent(intentSchema.parse(await jsonBody(c))), 201));
+  app.post("/api/intents/batch", async c => {
+    const { items } = z.strictObject({
+      items: z.array(intentSchema).min(1).max(500),
+    }).parse(await jsonBody(c));
+    const preparedTables: Awaited<ReturnType<typeof prepareIntent>>["table"][] = [];
+    for (let i = 0; i < items.length; i++) {
+      try {
+        const { table } = await prepareIntent(db, items[i]!);
+        if (table) preparedTables.push(table);
+      } catch (err) {
+        if (err instanceof FxUnavailable) throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new DomainError(`Row ${i + 1}: ${msg}`);
+      }
+    }
+    const results = db.transaction(tx => {
+      for (const table of preparedTables) {
+        if (table) cacheTable(tx, table);
+      }
+      const created: ReturnType<typeof postIntent>[] = [];
+      for (let i = 0; i < items.length; i++) {
+        try {
+          created.push(postIntent(tx, items[i]!));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new DomainError(`Row ${i + 1}: ${msg}`);
+        }
+      }
+      return created;
+    }, { behavior: "immediate" });
+    return c.json({ count: results.length, entries: results }, 201);
+  });
   app.get("/api/export", c => c.json(exportLedger(db)));
   app.post("/api/import", async c => {
     const payload = z.strictObject({

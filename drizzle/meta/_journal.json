@@ -57,6 +57,13 @@
       "when": 1798650000000,
       "tag": "0007_asset_revalue_and_loan",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798700000000,
+      "tag": "0008_expense_refund",
+      "breakpoints": true
     }
   ]
 }

@@ -23,11 +23,14 @@ import { Assets } from "./assets";
 import { AddAccount } from "./add-account";
 import {
   api,
+  currencyStep,
   currentMonth,
+  decimalAmount,
   fraction,
   funds,
   minorUnits,
   names,
+  today,
   useLoad,
   type Account,
   type AccountEntry,
@@ -212,6 +215,8 @@ export function AccountsWorkspace({
   const { t, locale, date, money, accountName } = useI18n();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Account>();
+  const [reconciling, setReconciling] = useState<Account>();
+  const [reimbursing, setReimbursing] = useState<Account>();
   const [filterOpen, setFilterOpen] = useState(false);
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
   const stickyAnchorRef = useRef<HTMLDivElement>(null);
@@ -263,6 +268,8 @@ export function AccountsWorkspace({
           go={go}
           done={done}
           onEdit={setEditing}
+          onReconcile={setReconciling}
+          onReimburse={setReimbursing}
           onBack={() => goBack("/accounts")}
         />
         {editing && (
@@ -284,6 +291,28 @@ export function AccountsWorkspace({
                     ? "Category updated."
                     : "Account updated.",
               );
+            }}
+          />
+        )}
+        {reconciling && (
+          <ReconcileAccountModal
+            account={reconciling}
+            accounts={accounts}
+            close={() => setReconciling(undefined)}
+            done={(msg) => {
+              setReconciling(undefined);
+              done(msg);
+            }}
+          />
+        )}
+        {reimbursing && (
+          <ReimburseAccountModal
+            account={reimbursing}
+            accounts={accounts}
+            close={() => setReimbursing(undefined)}
+            done={(msg) => {
+              setReimbursing(undefined);
+              done(msg);
             }}
           />
         )}
@@ -499,6 +528,7 @@ export function AccountsWorkspace({
               account={item.accounts[0]}
               go={go}
               onEdit={setEditing}
+              onReconcile={setReconciling}
             />
           ) : (
             <BankGroupCard
@@ -511,6 +541,7 @@ export function AccountsWorkspace({
               setActiveId={(id) => uiState.setActivePocket(item.key, id)}
               go={go}
               onEdit={setEditing}
+              onReconcile={setReconciling}
             />
           ),
         )}
@@ -678,6 +709,8 @@ export function AccountsWorkspace({
                   go={go}
                   done={done}
                   onEdit={setEditing}
+                  onReconcile={setReconciling}
+                  onReimburse={setReimbursing}
                   backGroup={desktopCategory === "ALL" ? undefined : desktopCategory}
                   onBack={() => {
                     if (selected.isArchived) setArchived(true);
@@ -933,6 +966,28 @@ export function AccountsWorkspace({
           }}
         />
       )}
+      {reconciling && (
+        <ReconcileAccountModal
+          account={reconciling}
+          accounts={accounts}
+          close={() => setReconciling(undefined)}
+          done={(msg) => {
+            setReconciling(undefined);
+            done(msg);
+          }}
+        />
+      )}
+      {reimbursing && (
+        <ReimburseAccountModal
+          account={reimbursing}
+          accounts={accounts}
+          close={() => setReimbursing(undefined)}
+          done={(msg) => {
+            setReimbursing(undefined);
+            done(msg);
+          }}
+        />
+      )}
     </>
   );
 }
@@ -991,6 +1046,13 @@ function pocketLabel(account: Account, title: string, accounts: Account[]) {
   return `${account.currency} · ${account.name}`;
 }
 
+function canReconcileAccount(account: Account) {
+  return (
+    !account.isArchived &&
+    ["CASH", "CHECKING", "SAVING", "CREDIT", "LOAN", "RECEIVABLE"].includes(account.subtype)
+  );
+}
+
 function BankGroupCard({
   groupKey,
   title,
@@ -1000,6 +1062,7 @@ function BankGroupCard({
   setActiveId,
   go,
   onEdit,
+  onReconcile,
 }: {
   groupKey: string;
   title: string;
@@ -1009,6 +1072,7 @@ function BankGroupCard({
   setActiveId: (id: string) => void;
   go: GoFn;
   onEdit: (account: Account) => void;
+  onReconcile: (account: Account) => void;
 }) {
   const { t, money, accountName, baseCurrency } = useI18n();
   const Icon = groups[category];
@@ -1087,6 +1151,16 @@ function BankGroupCard({
                 <ChartNoAxesColumnIncreasing size={15} />
                 {t("Revalue")}
               </AccountLink>
+            )}
+            {canReconcileAccount(activeAccount) && (
+              <button
+                type="button"
+                className="text-btn card-edit-btn"
+                onClick={() => onReconcile(activeAccount)}
+              >
+                <Scale size={14} />
+                {t("Reconcile")}
+              </button>
             )}
             <button
               type="button"
@@ -1317,11 +1391,13 @@ function AccountCard({
   parentName,
   go,
   onEdit,
+  onReconcile,
 }: {
   account: Account;
   parentName?: string;
   go: GoFn;
   onEdit: (account: Account) => void;
+  onReconcile: (account: Account) => void;
 }) {
   const { t, accountName, baseCurrency } = useI18n();
   const Icon = groups[roles[account.subtype]];
@@ -1387,6 +1463,12 @@ function AccountCard({
               {t("Revalue")}
             </AccountLink>
           )}
+          {canReconcileAccount(account) && (
+            <button type="button" className="text-btn card-edit-btn" onClick={() => onReconcile(account)}>
+              <Scale size={14} />
+              {t("Reconcile")}
+            </button>
+          )}
           <button type="button" className="text-btn card-edit-btn" onClick={() => onEdit(account)}>
             <SlidersHorizontal size={14} />
             {t("Settings")}
@@ -1404,6 +1486,8 @@ function AccountLedger({
   go,
   done,
   onEdit,
+  onReconcile,
+  onReimburse,
   backGroup,
   onBack,
 }: {
@@ -1413,6 +1497,8 @@ function AccountLedger({
   go: GoFn;
   done: (msg: Notice) => void;
   onEdit: (account: Account) => void;
+  onReconcile: (account: Account) => void;
+  onReimburse: (account: Account) => void;
   backGroup?: Group;
   onBack: () => void;
 }) {
@@ -1460,6 +1546,18 @@ function AccountLedger({
                 onClick={() => go(entryUrl + "&type=revalue", { scroll: "top" })}
               >
                 {t("Revalue investment")}
+              </button>
+            )}
+            {canReconcileAccount(account) && (
+              <button type="button" className="secondary" onClick={() => onReconcile(account)}>
+                <Scale size={14} />
+                {t("Reconcile balance")}
+              </button>
+            )}
+            {!account.isArchived && account.subtype === "RECEIVABLE" && account.origBalanceMinor > 0 && (
+              <button type="button" className="secondary" onClick={() => onReimburse(account)}>
+                <ArrowUpRight size={14} />
+                {t("Receive reimbursement")}
               </button>
             )}
             <button type="button" className="secondary" onClick={() => onEdit(account)}>
@@ -1745,6 +1843,365 @@ function EditAccountModal({
               {t("Save")}
             </button>
           </div>
+        </div>
+      </Form>
+    </Modal>
+  );
+}
+
+function ReconcileAccountModal({
+  account,
+  accounts,
+  close,
+  done,
+}: {
+  account: Account;
+  accounts: Account[];
+  close: () => void;
+  done: (msg: Notice) => void;
+}) {
+  const { t, accountName, baseCurrency } = useI18n();
+  const isLiability = account.rootType === "LIABILITY";
+  const currentShownMinor = isLiability ? -account.origBalanceMinor : account.origBalanceMinor;
+  const step = currencyStep(account.currency);
+
+  const expenseCats = accounts.filter(
+    (a) => !a.isArchived && a.subtype === "OPERATING_EXPENSE" && !accounts.some((c) => !c.isArchived && c.parentId === a.id),
+  );
+  const incomeCats = accounts.filter(
+    (a) => !a.isArchived && a.subtype === "OPERATING_INCOME" && !accounts.some((c) => !c.isArchived && c.parentId === a.id),
+  );
+
+  const [actualInput, setActualInput] = useState(() => decimalAmount(currentShownMinor, account.currency));
+  const [reconcileDate, setReconcileDate] = useState(() => today());
+  const [mode, setMode] = useState<"cashflow" | "opening">("cashflow");
+  const [expenseCategoryId, setExpenseCategoryId] = useState(() => expenseCats[0]?.id ?? "");
+  const [incomeCategoryId, setIncomeCategoryId] = useState(() => incomeCats[0]?.id ?? "");
+  const [excludeFromBudget, setExcludeFromBudget] = useState(false);
+  const [description, setDescription] = useState(() => t("Balance reconciliation: {value}", accountName(account)));
+  const [fxRate, setFxRate] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  let parsedActualMinor: number | null = null;
+  try {
+    if (actualInput.trim() !== "") parsedActualMinor = minorUnits(actualInput.trim(), account.currency);
+  } catch {
+    parsedActualMinor = null;
+  }
+
+  // targetSignedMinor is the desired signed ledger balance (negative for debt on liabilities).
+  const targetSignedMinor =
+    parsedActualMinor === null ? null : isLiability ? -parsedActualMinor : parsedActualMinor;
+  const diffMinor = targetSignedMinor === null ? null : targetSignedMinor - account.origBalanceMinor;
+
+  return (
+    <Modal title={t("Reconcile balance")} close={close} preventBackdropClose={busy} preventBackClose={busy}>
+      <Form
+        className="entry-form"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (diffMinor === null) {
+            setError(t("Enter a valid amount."));
+            return;
+          }
+          if (diffMinor === 0) {
+            setError(t("Balance already matches — no adjustment needed."));
+            return;
+          }
+          setBusy(true);
+          setError("");
+          try {
+            const parsedRate = fxRate.trim() ? Number(fxRate.trim()) : undefined;
+            if (parsedRate !== undefined && (!Number.isFinite(parsedRate) || parsedRate <= 0)) {
+              throw new Error(t("Enter a valid positive exchange rate."));
+            }
+            const desc = description.trim() || t("Balance reconciliation: {value}", accountName(account));
+            if (mode === "opening") {
+              await api("intents", {
+                type: "OPENING",
+                kind: "ACCOUNT",
+                entryDate: reconcileDate,
+                description: desc,
+                accountId: account.id,
+                amountMinor: isLiability ? -diffMinor : diffMinor,
+                ...(parsedRate !== undefined && { fxRate: parsedRate }),
+              });
+            } else if (diffMinor < 0) {
+              if (!expenseCategoryId) throw new Error(t("Choose a category for this entry."));
+              await api("intents", {
+                type: "EXPENSE",
+                entryDate: reconcileDate,
+                description: desc,
+                paymentAccountId: account.id,
+                expenseAccountId: expenseCategoryId,
+                amountMinor: -diffMinor,
+                ...(excludeFromBudget && { excludeFromBudget: true }),
+                ...(parsedRate !== undefined && { fxRate: parsedRate }),
+              });
+            } else {
+              if (!incomeCategoryId) throw new Error(t("Choose a category for this entry."));
+              await api("intents", {
+                type: "INCOME",
+                entryDate: reconcileDate,
+                description: desc,
+                receiptAccountId: account.id,
+                incomeAccountId: incomeCategoryId,
+                amountMinor: diffMinor,
+                ...(parsedRate !== undefined && { fxRate: parsedRate }),
+              });
+            }
+            done("Balance reconciled.");
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <div className="reconcile-summary-box">
+          <div>
+            <span>{t(isLiability ? "Current booked debt" : "Current booked balance")}</span>
+            <strong>
+              <Amount minor={currentShownMinor} currency={account.currency} />
+            </strong>
+          </div>
+          {diffMinor !== null && (
+            <div>
+              <span>{t("Adjustment delta")}</span>
+              <strong className={diffMinor > 0 ? "positive" : diffMinor < 0 ? "negative" : undefined}>
+                {diffMinor === 0 ? (
+                  t("Matched")
+                ) : (
+                  <Amount minor={diffMinor} currency={account.currency} signed />
+                )}
+              </strong>
+            </div>
+          )}
+        </div>
+
+        <div className="form-grid">
+          <label>
+            {t(isLiability ? "Actual debt ({value})" : "Actual balance ({value})", account.currency)}
+            <input
+              autoFocus
+              required
+              type="number"
+              inputMode="decimal"
+              step={step}
+              value={actualInput}
+              onChange={(e) => setActualInput(e.target.value)}
+            />
+          </label>
+          <label>
+            {t("Date")}
+            <input
+              required
+              type="date"
+              value={reconcileDate}
+              onChange={(e) => setReconcileDate(e.target.value)}
+            />
+          </label>
+        </div>
+
+        {isLiability && (
+          <p className="field-hint">
+            {t("Enter positive amount for amount owed (e.g. 3200 for ¥3,200 owed), or negative for credit overpayment.")}
+          </p>
+        )}
+
+        <div className="reconcile-mode-tabs" role="radiogroup" aria-label={t("Adjustment method")}>
+          <button
+            type="button"
+            className="filter-pill"
+            aria-pressed={mode === "cashflow"}
+            onClick={() => setMode("cashflow")}
+          >
+            {t("Book as expense / income (Monthly check-in)")}
+          </button>
+          <button
+            type="button"
+            className="filter-pill"
+            aria-pressed={mode === "opening"}
+            onClick={() => setMode("opening")}
+          >
+            {t("Adjust equity directly (Don't count as spending)")}
+          </button>
+        </div>
+
+        {mode === "cashflow" && diffMinor !== null && diffMinor < 0 && (
+          <>
+            <label>
+              {t("Expense category for missing outflow")}
+              <Select
+                value={expenseCategoryId}
+                onChange={setExpenseCategoryId}
+                options={expenseCats.map((c) => ({ value: c.id, label: accountName(c) }))}
+              />
+            </label>
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={excludeFromBudget}
+                onChange={(e) => setExcludeFromBudget(e.target.checked)}
+              />
+              <span>{t("Exclude from daily budget (one-off / extraordinary)")}</span>
+            </label>
+          </>
+        )}
+
+        {mode === "cashflow" && diffMinor !== null && diffMinor > 0 && (
+          <label>
+            {t("Income category for extra inflow")}
+            <Select
+              value={incomeCategoryId}
+              onChange={setIncomeCategoryId}
+              options={incomeCats.map((c) => ({ value: c.id, label: accountName(c) }))}
+            />
+          </label>
+        )}
+
+        {account.currency !== baseCurrency && (
+          <label>
+            {t("Exchange rate ({value})", `${account.currency} → ${baseCurrency}`)}
+            <input
+              type="number"
+              inputMode="decimal"
+              step="any"
+              min="0"
+              placeholder={t("Automatic")}
+              value={fxRate}
+              onChange={(e) => setFxRate(e.target.value)}
+            />
+          </label>
+        )}
+
+        <label>
+          {t("Description")}
+          <input required value={description} onChange={(e) => setDescription(e.target.value)} />
+        </label>
+
+        {error && <Alert>{error}</Alert>}
+
+        <div className="form-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={close}>
+            {t("Cancel")}
+          </button>
+          <button
+            type="submit"
+            className="primary"
+            disabled={busy || diffMinor === null || diffMinor === 0}
+          >
+            {busy ? t("Saving…") : t("Confirm reconciliation")}
+          </button>
+        </div>
+      </Form>
+    </Modal>
+  );
+}
+
+function ReimburseAccountModal({
+  account,
+  accounts,
+  close,
+  done,
+}: {
+  account: Account;
+  accounts: Account[];
+  close: () => void;
+  done: (msg: Notice) => void;
+}) {
+  const { t, accountName } = useI18n();
+  const targets = accounts.filter(
+    (a) => !a.isArchived && a.id !== account.id && ["CASH", "CHECKING", "SAVING", "CREDIT"].includes(a.subtype),
+  );
+  const [toAccountId, setToAccountId] = useState(
+    () => targets.find((a) => a.currency === account.currency)?.id ?? targets[0]?.id ?? "",
+  );
+  const [amount, setAmount] = useState(() => decimalAmount(Math.max(0, account.origBalanceMinor), account.currency));
+  const [entryDate, setEntryDate] = useState(() => today());
+  const [description, setDescription] = useState(() => t("Reimbursement received: {value}", accountName(account)));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const step = currencyStep(account.currency);
+
+  return (
+    <Modal title={t("Receive reimbursement")} close={close} preventBackdropClose={busy} preventBackClose={busy}>
+      <Form
+        className="entry-form"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (!toAccountId) {
+            setError(t("Choose the accounts for this entry."));
+            return;
+          }
+          setBusy(true);
+          setError("");
+          try {
+            const minor = minorUnits(amount.trim(), account.currency);
+            if (minor <= 0) throw new Error(t("Amount must be greater than 0"));
+            await api("intents", {
+              type: "TRANSFER",
+              entryDate,
+              description: description.trim() || t("Reimbursement received"),
+              fromAccountId: account.id,
+              toAccountId,
+              amountMinor: minor,
+            });
+            done("Reimbursement recorded.");
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <p className="sub">
+          {t("Transfers reimbursed funds back to your bank or wallet without distorting monthly income.")}
+        </p>
+        <div className="form-grid">
+          <label>
+            {t("Amount ({value})", account.currency)}
+            <input
+              autoFocus
+              required
+              type="number"
+              inputMode="decimal"
+              step={step}
+              min={step}
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+            />
+          </label>
+          <label>
+            {t("Date")}
+            <input required type="date" value={entryDate} onChange={(e) => setEntryDate(e.target.value)} />
+          </label>
+        </div>
+        <label>
+          {t("Received into")}
+          <Select
+            value={toAccountId}
+            onChange={setToAccountId}
+            options={targets.map((a) => ({
+              value: a.id,
+              label: accountName(a),
+              meta: a.currency,
+            }))}
+          />
+        </label>
+        <label>
+          {t("Description")}
+          <input required value={description} onChange={(e) => setDescription(e.target.value)} />
+        </label>
+        {error && <Alert>{error}</Alert>}
+        <div className="form-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={close}>
+            {t("Cancel")}
+          </button>
+          <button type="submit" className="primary" disabled={busy}>
+            {busy ? t("Saving…") : t("Confirm reimbursement")}
+          </button>
         </div>
       </Form>
     </Modal>

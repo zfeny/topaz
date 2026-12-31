@@ -291,7 +291,7 @@ export function getFireSummary(db: DB, asOfDate: string): FireSummary {
       .where(
         and(
           between(journalEntries.entryDate, windowFrom, asOf),
-          inArray(journalEntries.intentType, ["EXPENSE", "INCOME", "DEPRECIATION"]),
+          inArray(journalEntries.intentType, ["EXPENSE", "EXPENSE_REFUND", "INCOME", "DEPRECIATION"]),
         ),
       )
       .get();

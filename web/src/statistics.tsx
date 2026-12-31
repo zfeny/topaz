@@ -563,11 +563,13 @@ function ExpenseBreakdown({ accounts, entries }: Pick<Bootstrap, "accounts" | "e
   const hasHierarchy = accounts.some(
     (a) => a.subtype === "OPERATING_EXPENSE" && a.parentId && accountById.has(a.parentId),
   );
-  const hasOneOff = entries.some((e) => e.intentType === "EXPENSE" && e.excludeFromBudget);
+  const hasOneOff = entries.some(
+    (e) => (e.intentType === "EXPENSE" || e.intentType === "EXPENSE_REFUND") && e.excludeFromBudget,
+  );
 
   const totals = new Map<string, number>();
   for (const entry of entries) {
-    if (entry.intentType !== "EXPENSE") continue;
+    if (entry.intentType !== "EXPENSE" && entry.intentType !== "EXPENSE_REFUND") continue;
     if (!includeOneOff && entry.excludeFromBudget) continue;
     for (const p of entry.postings) {
       const acc = accountById.get(p.accountId);

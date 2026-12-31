@@ -4,7 +4,7 @@ import { accounts, journalEntries, postings, type Account } from "../db/schema";
 import { convert } from "../shared/money";
 import { exact, getBaseCurrency, integer } from "./domain";
 
-const RELIEVABLE_INTENTS = new Set(["EXPENSE", "INCOME", "TRANSFER", "ASSET_BUY"]);
+const RELIEVABLE_INTENTS = new Set(["EXPENSE", "EXPENSE_REFUND", "INCOME", "TRANSFER", "ASSET_BUY"]);
 const EXCLUDED_SUBTYPES = new Set<Account["subtype"]>(["FIXED_ORIG", "FIXED_DEPR"]);
 
 export function isReconcilableForeignAccount(

@@ -188,6 +188,7 @@ export const payment = (a: Account) =>
 
 export const names = {
   EXPENSE: "Expense",
+  EXPENSE_REFUND: "Expense refund",
   INCOME: "Income",
   TRANSFER: "Transfer",
   ASSET_BUY: "Asset purchase",

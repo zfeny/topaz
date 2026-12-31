@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { api, fraction, today, type Account } from "./data";
+import { BUILD_MODE } from "./runtime";
 
 export type Locale = "en" | "zh-CN";
 export const DISPLAY_CURRENCIES = [
@@ -77,6 +78,10 @@ export type Notice =
   | "Subscription deleted."
   | "Subscription charged."
   | "Subscription cycle skipped."
+  | "Refund recorded."
+  | "Balance reconciled."
+  | "Reimbursement recorded."
+  | { key: "Imported {value} transactions."; value: number }
   | { entriesPosted: number };
 
 const zhCN: Record<string, string> = {
@@ -1014,6 +1019,96 @@ const zhCN: Record<string, string> = {
   Demo: "演示模式",
   "CNY Household": "中国家庭示例 (CNY)",
   "USD Household": "海外家庭示例 (USD)",
+  // v0.5.0: Reconcile balance, Expense refund, Reimbursement, Inline category & CSV import
+  "Expense refund": "支出退款",
+  Refund: "退款",
+  "Refund: {value}": "退款：{value}",
+  "Record expense refund": "记录支出退款",
+  "Refund recorded.": "退款冲减已入账。",
+  "Offsets the original expense category and budget directly without inflating income.":
+    "直接冲减原支出分类与本月预算占用，不会虚增收入。",
+  "Offset category": "冲减支出分类",
+  "Refund amount ({value})": "退款金额（{value}）",
+  "Refund date": "退款日期",
+  "Refunded to": "退回账户",
+  "Save refund": "保存退款",
+  "Missing account or expense category.": "缺少收款账户或原支出分类。",
+  "Enter a valid positive exchange rate.": "请输入大于 0 的有效汇率。",
+  Reconcile: "校准余额",
+  "Reconcile balance": "校准余额 / 一键平账",
+  "Balance reconciled.": "余额已校准平账。",
+  "Balance reconciliation: {value}": "余额校准：{value}",
+  "Balance already matches — no adjustment needed.": "当前账面已一致，无需平账。",
+  "Current booked debt": "当前账面欠款",
+  "Current booked balance": "当前账面余额",
+  "Adjustment delta": "本次平账差额",
+  Matched: "已一致",
+  "Actual debt ({value})": "实际欠款（{value}）",
+  "Actual balance ({value})": "实际余额（{value}）",
+  "Enter positive amount for amount owed (e.g. 3200 for ¥3,200 owed), or negative for credit overpayment.":
+    "欠款请直接填正数（如欠款 3200 填 3200）；如卡片溢缴款则填负数。",
+  "Adjustment method": "平账方式",
+  "Book as expense / income (Monthly check-in)": "记入收支（适合月底盘点流）",
+  "Adjust equity directly (Don't count as spending)": "期初权益校准（不计入本月收支）",
+  "Expense category for missing outflow": "差额支出归类",
+  "Income category for extra inflow": "差额收入归类",
+  "Confirm reconciliation": "确认平账",
+  "Receive reimbursement": "报销到账",
+  "Reimbursement recorded.": "报销到账已入账。",
+  "Reimbursement received: {value}": "报销到账：{value}",
+  "Reimbursement received": "报销到账",
+  "Transfers reimbursed funds back to your bank or wallet without distorting monthly income.":
+    "从待报销款转回你的银行卡或钱包，不会虚增本月收入。",
+  "Confirm reimbursement": "确认报销到账",
+  Reimbursements: "待报销款",
+  "Mark as reimbursable advance (books to Receivable, won't affect budget)":
+    "记为垫付待报销（转入「待报销款」，不计入本月消费与预算）",
+  "Reimbursable advances require booking in the account's native currency.":
+    "垫付待报销请使用付款账户原币种记账。",
+  "New category": "新建分类",
+  "Parent category (optional)": "所属父分类（可选）",
+  "Top-level category": "作为一级分类",
+  Add: "添加",
+  "Import CSV": "导入 CSV",
+  "Import Statement CSV": "导入账单 CSV（微信 / 支付宝 / 银行）",
+  "Supports WeChat Pay CSV, Alipay CSV (auto-detects UTF-8 / GBK encoding), and custom generic bank CSVs with automatic duplicate detection.":
+    "支持微信支付账单、支付宝账单（自动识别 UTF-8 / GBK 编码）以及通用银行 CSV，导入前自动检测疑似重复流水。",
+  "Choose CSV file": "选择 CSV 文件",
+  "CSV format": "账单格式",
+  "WeChat Pay": "微信支付",
+  Alipay: "支付宝",
+  "Generic CSV": "通用 CSV",
+  "Date column": "日期列",
+  "Amount column": "金额列",
+  "Description column": "摘要 / 说明列",
+  "Direction column (optional)": "收支方向列（可选）",
+  Unused: "不使用",
+  "Account for imported rows": "导入归属账户",
+  "Default expense category": "默认支出分类",
+  "Default income category": "默认收入分类",
+  Selected: "已选",
+  "{value} possible duplicates unchecked": "已自动取消勾选 {value} 笔疑似重复",
+  "{value} non-transaction rows skipped": "已跳过 {value} 行无效/汇总记录",
+  "Select non-duplicate": "全选有效项",
+  "Clear selection": "清空勾选",
+  Select: "选择",
+  Type: "类型",
+  "Category / Target": "分类 / 目标账户",
+  "Duplicate?": "疑似重复",
+  Neutral: "不计收支",
+  "Closed/Refunded": "已关闭/退款",
+  "Select a WeChat Pay, Alipay, or bank CSV file to preview transactions before importing.":
+    "选择微信、支付宝或银行导出的 CSV 文件，系统会自动解码、匹配分类并检测重复项。",
+  "No valid transactions found in this CSV. Try switching format or column mapping.":
+    "未在当前 CSV 中识别到有效流水，可尝试切换格式预设或调整列映射。",
+  "Select at least one row to import.": "请至少勾选一笔要导入的流水。",
+  "Choose an account for every selected row.": "请为已选流水指定归属账户。",
+  "Choose a category for every selected row.": "请为已选收支流水指定分类。",
+  "Transfer rows require two distinct accounts.": "转账记录需要选择两个不同的账户。",
+  "Imported transaction": "导入流水",
+  "Importing…": "导入中…",
+  "Import {value} transactions": "导入选中的 {value} 笔流水",
+  "Imported {value} transactions.": "已成功导入 {value} 笔流水。",
 };
 
 const formatters = {
@@ -1131,14 +1226,16 @@ function createTranslator(
     noticeText: (notice: Notice) =>
       typeof notice === "string"
         ? t(notice)
-        : notice.entriesPosted === 0
-          ? t("Depreciation is up to date.")
-          : t(
-              notice.entriesPosted === 1
-                ? "Posted {value} depreciation entry."
-                : "Posted {value} depreciation entries.",
-              notice.entriesPosted,
-            ),
+        : "key" in notice
+          ? t(notice.key, notice.value)
+          : notice.entriesPosted === 0
+            ? t("Depreciation is up to date.")
+            : t(
+                notice.entriesPosted === 1
+                  ? "Posted {value} depreciation entry."
+                  : "Posted {value} depreciation entries.",
+                notice.entriesPosted,
+              ),
   };
 }
 
@@ -1183,9 +1280,14 @@ function writeCachedQuote(quote: FxQuote) {
 }
 
 export function I18nProvider({ children }: { children: ReactNode }) {
-  const [locale, setLocaleState] = useState<Locale>(() =>
-    localStorage.getItem("topaz.language") === "zh-CN" ? "zh-CN" : "en",
-  );
+  const [locale, setLocaleState] = useState<Locale>(() => {
+    const saved = localStorage.getItem("topaz.language");
+    if (saved === "zh-CN" || saved === "en") return saved;
+    if (BUILD_MODE === "demo" && typeof navigator !== "undefined") {
+      return navigator.language?.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+    }
+    return "en";
+  });
   const [baseCurrency, setBaseCurrencyState] = useState<string>("CNY");
   const [displayCurrency, setDisplayCurrencyState] = useState<string>(() => {
     const saved = localStorage.getItem("topaz.displayCurrency");

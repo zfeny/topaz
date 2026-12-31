@@ -51,6 +51,7 @@ export function Modal({
   children,
   close,
   size = "default",
+  className,
   preventBackdropClose = false,
   preventBackClose = false,
 }: {
@@ -58,6 +59,7 @@ export function Modal({
   children: ReactNode;
   close: () => void;
   size?: "default" | "wide";
+  className?: string;
   preventBackdropClose?: boolean;
   preventBackClose?: boolean;
 }) {
@@ -97,7 +99,9 @@ export function Modal({
   return (
     <dialog
       ref={dialog}
-      className={size === "wide" ? "modal-dialog modal-wide" : "modal-dialog"}
+      className={[size === "wide" ? "modal-dialog modal-wide" : "modal-dialog", className]
+        .filter(Boolean)
+        .join(" ")}
       onCancel={(e) => {
         if (preventBackdropClose) {
           e.preventDefault();
