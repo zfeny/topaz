@@ -69,7 +69,7 @@ export function getBalanceSheet(db: DB, asOfDate: string) {
     .where(and(lte(journalEntries.entryDate, validDate(asOfDate)), inArray(accounts.rootType, ["ASSET", "LIABILITY"])))
     .groupBy(accounts.subtype, accounts.includeInLiquid).all();
   const liquid = { CASH: 0, CHECKING: 0, SAVING: 0, CREDIT: 0 };
-  let receivable = 0, investmentNet = 0, fixedNet = 0;
+  let receivable = 0, investmentNet = 0, fixedNet = 0, loanNet = 0;
   let netWorth = 0n;
   for (const row of rows) {
     const value = integer(row.amount);
@@ -78,12 +78,13 @@ export function getBalanceSheet(db: DB, asOfDate: string) {
       case "CASH": case "CHECKING": case "SAVING": case "CREDIT":
         if (row.liquid) liquid[row.subtype] = value;
         break;
+      case "LOAN": loanNet = total(loanNet, value); break;
       case "RECEIVABLE": receivable = total(receivable, value); break;
       case "INVESTMENT": investmentNet = total(investmentNet, value); break;
       case "FIXED_ORIG": case "FIXED_DEPR": fixedNet = total(fixedNet, value); break;
     }
   }
-  return { liquid, liquidNetWorth: total(...Object.values(liquid)), receivable, investmentNet, fixedNet, netWorth: exact(netWorth) };
+  return { liquid, liquidNetWorth: total(...Object.values(liquid)), receivable, investmentNet, fixedNet, loanNet, netWorth: exact(netWorth) };
 }
 
 export { getPeriodReport, type BalanceSheetGroupKey, type PeriodExpenseCategoryNode, type PeriodReport } from "./period-report";

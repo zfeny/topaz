@@ -21,6 +21,7 @@ export const intentSchema = z.union([
   z.strictObject({ ...meta, type: z.literal("TRANSFER"), ...money, fromAccountId: id, toAccountId: id, toFxRate: rate }),
   z.strictObject({ ...meta, type: z.literal("ASSET_BUY"), ...spend, paymentAccountId: id, asset: z.strictObject(terms) }).refine(validSpend, spendMessage),
   z.strictObject({ ...disposal, type: z.literal("ASSET_DISPOSE"), assetId: id }),
+  z.strictObject({ ...meta, type: z.literal("ASSET_REVALUE"), assetId: id, targetMarketValueMinor: z.int().nonnegative() }),
   z.strictObject({ ...meta, type: z.literal("INVEST_REVALUE"), accountId: id, targetMarketValueMinor: z.int().nonnegative(), fxRate: rate }),
   z.strictObject({ ...meta, type: z.literal("OPENING"), kind: z.literal("ACCOUNT"), accountId: id, amountMinor: z.int().refine(value => value !== 0, "Opening balance must be nonzero."), fxRate: rate }),
   z.strictObject({ ...meta, type: z.literal("OPENING"), kind: z.literal("ASSET"), openingMonth: month,

@@ -10,7 +10,7 @@ import { intentSchema } from "./inputs";
 import { convert } from "./shared/money";
 
 const DEFAULT_CONFIRM_THRESHOLD_MINOR = 100_000;
-const STRUCTURAL_INTENTS = new Set<Intent["type"]>(["OPENING", "ASSET_DISPOSE", "INVEST_REVALUE"]);
+const STRUCTURAL_INTENTS = new Set<Intent["type"]>(["OPENING", "ASSET_DISPOSE", "ASSET_REVALUE", "INVEST_REVALUE"]);
 
 export function confirmThresholdMinor(): number {
   const raw = process.env.TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR?.trim();
@@ -21,6 +21,11 @@ export function confirmThresholdMinor(): number {
 
 function estimateBaseMinor(db: DB, intent: Intent, quotes: Map<string, number>, baseCurrency: string): number {
   if (intent.type === "OPENING" && intent.kind === "ASSET") return intent.asset.purchasePriceMinor;
+  if (intent.type === "ASSET_REVALUE") {
+    const asset = getAsset(db, intent.assetId);
+    const currentBook = integer(balance(db, asset.origAccountId, intent.entryDate) + balance(db, asset.deprAccountId, intent.entryDate));
+    return Math.abs(integer(intent.targetMarketValueMinor - currentBook));
+  }
   const primaryId =
     "paymentAccountId" in intent
       ? intent.paymentAccountId
@@ -121,7 +126,12 @@ export async function postGuarded(db: DB, input: unknown, thresholdMinor: number
     if (dryRun || requiresConfirm) {
       const basis = intent.type === "INVEST_REVALUE"
         ? [balance(tx, intent.accountId, intent.entryDate), origBalance(tx, intent.accountId, intent.entryDate)]
-        : intent.type === "ASSET_DISPOSE" ? getAsset(tx, intent.assetId) : null;
+        : intent.type === "ASSET_REVALUE"
+          ? (() => {
+              const a = getAsset(tx, intent.assetId);
+              return [balance(tx, a.origAccountId, intent.entryDate), balance(tx, a.deprAccountId, intent.entryDate)];
+            })()
+          : intent.type === "ASSET_DISPOSE" ? getAsset(tx, intent.assetId) : null;
       // Strict parsing gives intent fields schema order; quote resolution order is asynchronous.
       const rates = [...quotes].sort(([a], [b]) => a.localeCompare(b));
       const ticket = approval(db, { intent, thresholdMinor, estimatedBaseMinor, rates, basis });

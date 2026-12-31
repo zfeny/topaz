@@ -321,6 +321,7 @@ export function getSubscriptionSummary(db: DB, asOfDate: string = ledgerDate()):
   const asOfMonthNum = monthNumber(asOfDate.slice(0, 7));
   let monthlyDepreciationMinor = 0;
   for (const asset of activeAssets) {
+    if (asset.deprMethod === "MARKET_VALUED") continue;
     if (asset.purchaseDate <= asOfDate) {
       const k = asOfMonthNum - monthNumber(asset.purchaseDate.slice(0, 7)) + 1;
       if (k >= 1 && k <= asset.usefulLifeMonths) {

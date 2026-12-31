@@ -13,12 +13,14 @@ export function checkTerms(asset: Terms) {
     monthNumber(asset.purchaseDate.slice(0, 7)) + asset.usefulLifeMonths <= 120000, "Invalid depreciation horizon");
 }
 function regularCharge(asset: Terms, k: number) {
+  if (asset.deprMethod === "MARKET_VALUED") return 0n;
   const basis = BigInt(asset.purchasePriceMinor - asset.salvageValueMinor);
   const n = BigInt(asset.usefulLifeMonths);
   if (asset.deprMethod === "STRAIGHT_LINE") return basis / n;
   return basis * 2n * (n - BigInt(k) + 1n) / (n * (n + 1n));
 }
 export function accumulatedThrough(asset: Terms, periods: number) {
+  if (asset.deprMethod === "MARKET_VALUED") return 0;
   if (periods <= 0) return 0;
   if (periods >= asset.usefulLifeMonths) return asset.purchasePriceMinor - asset.salvageValueMinor;
   if (asset.deprMethod === "STRAIGHT_LINE") return exact(BigInt(periods) * regularCharge(asset, 1));
@@ -27,6 +29,7 @@ export function accumulatedThrough(asset: Terms, periods: number) {
   return exact(total);
 }
 export function monthlyCharge(asset: Terms, k: number) {
+  if (asset.deprMethod === "MARKET_VALUED") return 0;
   requireThat(Number.isInteger(k) && k >= 1 && k <= asset.usefulLifeMonths, "Period outside asset life");
   if (k === asset.usefulLifeMonths) {
     return asset.purchasePriceMinor - asset.salvageValueMinor - accumulatedThrough(asset, k - 1);
@@ -35,6 +38,7 @@ export function monthlyCharge(asset: Terms, k: number) {
 }
 // Each depreciation period posts on the 1st of its month (or the purchase date for the acquisition month).
 function* charges(asset: Asset, endDate: string, baseCurrency: string): Generator<Entry> {
+  if (asset.deprMethod === "MARKET_VALUED") return;
   const first = monthNumber(asset.purchaseDate.slice(0, 7));
   const start = asset.lastDeprMonth ? monthNumber(asset.lastDeprMonth) + 1 : first;
   const end = Math.min(monthNumber(endDate.slice(0, 7)), first + asset.usefulLifeMonths - 1);
@@ -101,14 +105,18 @@ export function previewAssetValuation(asset: Asset, postingsSum: number, asOfDat
   if (asset.disposedDate && asOfDate >= asset.disposedDate) {
     return { currentNetValue: 0, accumulatedDepreciation: 0, dailyCost: 0, monthToDateCharge: 0 };
   }
+  const netAdjustment = integer(postingsSum);
+  const accumulatedDepreciation = Math.max(0, -netAdjustment);
+  const currentNetValue = integer(asset.purchasePriceMinor + netAdjustment);
+  if (asset.deprMethod === "MARKET_VALUED") {
+    return { currentNetValue, accumulatedDepreciation, dailyCost: 0, monthToDateCharge: 0 };
+  }
   const month = asOfDate.slice(0, 7);
   const k = monthNumber(month) - monthNumber(asset.purchaseDate.slice(0, 7)) + 1;
   const firstDay = k === 1 ? Number(asset.purchaseDate.slice(8)) : 1;
   const days = BigInt(Number(monthEnd(month).slice(8)) - firstDay + 1);
   const charge = k >= 1 && k <= asset.usefulLifeMonths ? monthlyCharge(asset, k) : 0;
   const dailyCost = charge > 0 ? exact((BigInt(charge) + days / 2n) / days) : 0;
-  const accumulatedDepreciation = Math.max(0, -integer(postingsSum));
-  const currentNetValue = integer(asset.purchasePriceMinor - accumulatedDepreciation);
   const postedThroughMonth = asset.lastDeprMonth !== null && asset.lastDeprMonth >= month;
   const monthToDateCharge = postedThroughMonth ? 0 : charge;
   return { currentNetValue, accumulatedDepreciation, dailyCost, monthToDateCharge };

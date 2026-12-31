@@ -7,6 +7,7 @@ import { getAccrualReport, getBalanceSheet, getCashflowReport } from "./reports"
 export type BalanceSheetGroupKey =
   | "LIQUID_ASSETS"
   | "CREDIT_LIABILITIES"
+  | "LONG_TERM_LIABILITIES"
   | "RESTRICTED_SAVINGS"
   | "INVESTMENT"
   | "RECEIVABLE"
@@ -174,6 +175,8 @@ function balanceGroupFor(account: Pick<Account, "subtype" | "includeInLiquid">):
       return account.includeInLiquid ? "LIQUID_ASSETS" : "RESTRICTED_SAVINGS";
     case "CREDIT":
       return account.includeInLiquid ? "CREDIT_LIABILITIES" : "RESTRICTED_SAVINGS";
+    case "LOAN":
+      return "LONG_TERM_LIABILITIES";
     case "INVESTMENT":
       return "INVESTMENT";
     case "RECEIVABLE":
@@ -620,6 +623,7 @@ export function getPeriodReport(db: DB, fromDate: string, toDate: string): Perio
       "RECEIVABLE",
       "FIXED",
       "CREDIT_LIABILITIES",
+      "LONG_TERM_LIABILITIES",
     ];
     const groupMap = new Map<
       BalanceSheetGroupKey,

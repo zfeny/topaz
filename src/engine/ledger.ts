@@ -90,6 +90,11 @@ function undoAssetEntry(db: DB, asset: Asset, id: string, reverseDisposal: boole
     requireThat(current.date.slice(0, 7) === asset.lastDeprMonth, "Reverse newer depreciation periods first");
     const prior = history.find(e => e.id !== id && (e.type === "DEPRECIATION" || e.type === "OPENING"));
     db.update(fixedAssets).set({ lastDeprMonth: prior ? prior.date.slice(0, 7) : null }).where(assetRow).run();
+  } else if (current.type === "ASSET_REVALUE") {
+    const newerReval = history.some(
+      e => e.id !== id && e.type === "ASSET_REVALUE" && e.date > current.date,
+    );
+    requireThat(!newerReval, "Reverse newer asset market calibrations first");
   } else {
     requireThat(history.length === 1, "Reverse dependent asset entries first");
     db.delete(fixedAssets).where(assetRow).run();

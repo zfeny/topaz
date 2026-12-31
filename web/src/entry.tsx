@@ -366,6 +366,14 @@ function EntryFields({
   const [kind, setKind] = useState<string>(saved?.kind ?? "ACCOUNT");
   const historical = action === "OPENING" && kind === "ASSET";
   const assetTerms = historical || action === "ASSET_BUY";
+  const [deprMethod, setDeprMethod] = useState<"STRAIGHT_LINE" | "SYD" | "MARKET_VALUED">(() => {
+    const savedMethod = saved?.asset?.deprMethod;
+    if (savedMethod === "STRAIGHT_LINE" || savedMethod === "SYD" || savedMethod === "MARKET_VALUED") {
+      return savedMethod;
+    }
+    const pref = settings?.defaultDepreciationMethod ?? localStorage.getItem("topaz.defaultDepreciationMethod");
+    return pref === "SYD" ? "SYD" : "STRAIGHT_LINE";
+  });
 
   const [foreignEnabled, setForeignEnabled] = useState<boolean>(
     Boolean(saved?.spentCurrency && saved.spentCurrency !== baseCurrency),
@@ -622,9 +630,9 @@ function EntryFields({
       const toFxRate = data.get("toFxRate") ? Number(field("toFxRate")) : undefined;
       const terms = () => ({
         name: field("name").trim(),
-        usefulLifeMonths: Number(field("life")),
-        salvageValueMinor: minorUnits(field("salvage"), baseCurrency),
-        deprMethod: field("method") as "STRAIGHT_LINE" | "SYD",
+        usefulLifeMonths: deprMethod === "MARKET_VALUED" ? 1 : Number(field("life")),
+        salvageValueMinor: deprMethod === "MARKET_VALUED" ? 0 : minorUnits(field("salvage"), baseCurrency),
+        deprMethod,
       });
       const spend = foreignSpend
         ? {
@@ -855,9 +863,9 @@ function EntryFields({
             {t("Currency changed to {value}. Please verify the amount.", currencyWarning)}
           </p>
         )}
-        {allowNegative && primary?.subtype === "CREDIT" && (
+        {allowNegative && (primary?.subtype === "CREDIT" || primary?.subtype === "LOAN") && (
           <p className="field-hint">
-            {t("Credit cards: enter a positive opening balance for existing debt.")}
+            {t("Credit cards & loans: enter a positive opening balance for existing debt.")}
           </p>
         )}
       </div>
@@ -1145,56 +1153,60 @@ function EntryFields({
 
       {assetTerms && (
         <>
-          <div className="form-grid">
-            <label>
-              {t("Expected use (months)")}
-              <input
-                name="life"
-                type="number"
-                inputMode="numeric"
-                onWheel={(e) => e.currentTarget.blur()}
-                defaultValue={saved?.asset?.usefulLifeMonths ?? prefill?.usefulLifeMonths}
-                min="1"
-                step="1"
-                required
-              />
-            </label>
-            <label>
-              {t("Expected resale value ({value})", baseCurrency)}
-              <input
-                name="salvage"
-                type="number"
-                inputMode="decimal"
-                onWheel={(e) => e.currentTarget.blur()}
-                min="0"
-                step={baseStep}
-                required
-                defaultValue={
-                  saved?.asset
-                    ? decimalAmount(saved.asset.salvageValueMinor, baseCurrency)
-                    : prefill?.salvageValueMinor !== undefined
-                      ? decimalAmount(prefill.salvageValueMinor, baseCurrency)
-                      : "0"
-                }
-              />
-            </label>
-          </div>
           <label>
-            {t("How it loses value")}
+            {t("Valuation & depreciation")}
             <Select
               name="method"
-              ariaLabel={t("How it loses value")}
-              defaultValue={
-                saved?.asset?.deprMethod ??
-                settings?.defaultDepreciationMethod ??
-                (localStorage.getItem("topaz.defaultDepreciationMethod") || "STRAIGHT_LINE")
-              }
+              ariaLabel={t("Valuation & depreciation")}
+              value={deprMethod}
+              onChange={(val) => setDeprMethod(val as "STRAIGHT_LINE" | "SYD" | "MARKET_VALUED")}
               options={[
-                { value: "STRAIGHT_LINE", label: t("Evenly over time") },
-                { value: "SYD", label: t("More in the early months") },
+                { value: "STRAIGHT_LINE", label: t("Evenly over time (Straight-line)") },
+                { value: "SYD", label: t("More in the early months (SYD)") },
+                { value: "MARKET_VALUED", label: t("Market valued · no depreciation (e.g. home, gold)") },
               ]}
             />
           </label>
+          {deprMethod === "MARKET_VALUED" ? (
+            <p className="field-hint">
+              {t("No monthly depreciation. Calibrate current market value anytime without affecting cashflow or daily budget.")}
+            </p>
+          ) : (
+            <div className="form-grid">
+              <label>
+                {t("Expected use (months)")}
+                <input
+                  name="life"
+                  type="number"
+                  inputMode="numeric"
+                  onWheel={(e) => e.currentTarget.blur()}
+                  defaultValue={saved?.asset?.usefulLifeMonths ?? prefill?.usefulLifeMonths}
+                  min="1"
+                  step="1"
+                  required
+                />
+              </label>
+              <label>
+                {t("Expected resale value ({value})", baseCurrency)}
+                <input
+                  name="salvage"
+                  type="number"
+                  inputMode="decimal"
+                  onWheel={(e) => e.currentTarget.blur()}
+                  min="0"
+                  step={baseStep}
+                  required
+                  defaultValue={
+                    saved?.asset
+                      ? decimalAmount(saved.asset.salvageValueMinor, baseCurrency)
+                      : prefill?.salvageValueMinor !== undefined
+                        ? decimalAmount(prefill.salvageValueMinor, baseCurrency)
+                        : "0"
+                  }
+                />
+              </label>
+            </div>
+          )}
         </>
       )}
 

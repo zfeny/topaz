@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Server,
   Settings as SettingsIcon,
+  Sparkles,
   Target,
   Wallet,
   X,
@@ -68,7 +69,7 @@ import {
   type SavedTopazServerConfig,
   type SyncUiSnapshot,
 } from "./runtime";
-import { Alert, dismissTopBackLayer, MonthPicker, Select } from "./ui";
+import { Alert, dismissTopBackLayer, Modal, MonthPicker, Select } from "./ui";
 import { currencySymbol, DISPLAY_CURRENCIES, I18nProvider, useI18n, type Notice } from "./i18n";
 import "./style.css";
 
@@ -411,6 +412,7 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
   const [month, setMonth] = useState(() => today().slice(0, 7));
   const [version, setVersion] = useState(0);
   const [demoResetting, setDemoResetting] = useState(false);
+  const [demoMenuOpen, setDemoMenuOpen] = useState(false);
   const [message, setMessage] = useState<Notice>();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncUiSnapshot>(() => getSyncStatus());
@@ -728,66 +730,19 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
               中文
             </button>
           </div>
+          {BUILD_MODE === "demo" && (
+            <button
+              type="button"
+              className="demo-pill-sidebar"
+              onClick={() => setDemoMenuOpen(true)}
+            >
+              <Sparkles size={13} />
+              <span>{t("Demo")} · {baseCurrency}</span>
+            </button>
+          )}
         </div>
       </aside>
       <main>
-        {BUILD_MODE === "demo" && (
-          <div className="demo-banner" role="region" aria-label={t("Interactive Demo")}>
-            <div className="demo-banner-copy">
-              <span className="demo-badge">{t("Interactive Demo")}</span>
-              <span>{t("Local SQLite in your browser · No data leaves your device")}</span>
-            </div>
-            <div className="demo-banner-actions">
-              <button
-                type="button"
-                className="demo-reset-btn"
-                disabled={demoResetting}
-                onClick={async () => {
-                  const nextBase = baseCurrency === "CNY" ? "USD" : "CNY";
-                  setDemoResetting(true);
-                  try {
-                    await resetDemoRuntime(nextBase);
-                    setBaseCurrency(nextBase);
-                    setDisplayCurrency(nextBase);
-                    setMonth(today().slice(0, 7));
-                    done("Demo currency switched.");
-                  } finally {
-                    setDemoResetting(false);
-                  }
-                }}
-              >
-                {currencySymbol(baseCurrency === "CNY" ? "USD" : "CNY")} {baseCurrency === "CNY" ? "USD" : "CNY"}
-              </button>
-              <button
-                type="button"
-                className="demo-reset-btn"
-                disabled={demoResetting}
-                onClick={async () => {
-                  setDemoResetting(true);
-                  try {
-                    await resetDemoRuntime(baseCurrency === "USD" ? "USD" : "CNY");
-                    setMonth(today().slice(0, 7));
-                    done("Demo data reset.");
-                  } finally {
-                    setDemoResetting(false);
-                  }
-                }}
-              >
-                <RotateCcw size={13} />
-                {demoResetting ? t("Resetting…") : t("Reset Demo")}
-              </button>
-              <a
-                href="https://github.com/zfeny/topaz"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="demo-gh-link"
-              >
-                <span>{t("Self-Host")}</span>
-                <ExternalLink size={12} />
-              </a>
-            </div>
-          </div>
-        )}
         <header className="topbar">
           <div className="crumb">
             <PanelLeft size={16} />
@@ -836,6 +791,17 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
             )}
           </div>
           <div className="topbar-right">
+            {BUILD_MODE === "demo" && !desktop && (
+              <button
+                type="button"
+                className="demo-pill-mobile"
+                onClick={() => setDemoMenuOpen(true)}
+                aria-label={t("Interactive Demo")}
+              >
+                <Sparkles size={13} />
+                <span>{t("Demo")}</span>
+              </button>
+            )}
             {showMonthPicker && (
               <MonthPicker month={month} setMonth={setMonth} label={t("Reporting month")} compact={!desktop} />
             )}
@@ -1071,6 +1037,89 @@ function LedgerApp({ onLock }: { onLock?: () => void }) {
         </div>
       </main>
       <div className={keyboardOpen ? "mobile-nav is-hidden" : "mobile-nav"}>{nav(true)}</div>
+      {BUILD_MODE === "demo" && demoMenuOpen && (
+        <Modal title={t("Interactive Demo")} close={() => setDemoMenuOpen(false)}>
+          <div className="demo-modal-body">
+            <p className="sub">
+              {t("Local SQLite in your browser · No data leaves your device")}
+            </p>
+            <div className="demo-modal-presets">
+              <button
+                type="button"
+                className={baseCurrency === "CNY" ? "primary" : "secondary"}
+                disabled={demoResetting}
+                onClick={async () => {
+                  if (baseCurrency === "CNY") return;
+                  setDemoResetting(true);
+                  try {
+                    await resetDemoRuntime("CNY");
+                    setBaseCurrency("CNY");
+                    setDisplayCurrency("CNY");
+                    setMonth(today().slice(0, 7));
+                    setDemoMenuOpen(false);
+                    done("Demo currency switched.");
+                  } finally {
+                    setDemoResetting(false);
+                  }
+                }}
+              >
+                {currencySymbol("CNY")} {t("CNY Household")}
+              </button>
+              <button
+                type="button"
+                className={baseCurrency === "USD" ? "primary" : "secondary"}
+                disabled={demoResetting}
+                onClick={async () => {
+                  if (baseCurrency === "USD") return;
+                  setDemoResetting(true);
+                  try {
+                    await resetDemoRuntime("USD");
+                    setBaseCurrency("USD");
+                    setDisplayCurrency("USD");
+                    setMonth(today().slice(0, 7));
+                    setDemoMenuOpen(false);
+                    done("Demo currency switched.");
+                  } finally {
+                    setDemoResetting(false);
+                  }
+                }}
+              >
+                {currencySymbol("USD")} {t("USD Household")}
+              </button>
+            </div>
+            <div className="demo-modal-actions">
+              <button
+                type="button"
+                className="secondary"
+                disabled={demoResetting}
+                onClick={async () => {
+                  setDemoResetting(true);
+                  try {
+                    await resetDemoRuntime(baseCurrency === "USD" ? "USD" : "CNY");
+                    setMonth(today().slice(0, 7));
+                    setDemoMenuOpen(false);
+                    done("Demo data reset.");
+                  } finally {
+                    setDemoResetting(false);
+                  }
+                }}
+              >
+                <RotateCcw size={14} />
+                {demoResetting ? t("Resetting…") : t("Reset Demo")}
+              </button>
+              <a
+                href="https://github.com/zfeny/topaz"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="secondary demo-modal-link"
+              >
+                <span>{t("Self-Host")}</span>
+                <ExternalLink size={14} />
+              </a>
+            </div>
+          </div>
+        </Modal>
+      )}
       {message && (
         <div className="toast" role="status">
           <Check size={16} />

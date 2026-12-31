@@ -6491,78 +6491,118 @@ dialog.modal-dialog::backdrop {
   }
 }
 
-/* Interactive Demo banner */
-.demo-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 24px;
-  background: #252820;
-  color: #f3f1e8;
-  font-size: 12.5px;
-  border-bottom: 1px solid rgba(255, 223, 150, 0.16);
-}
-.demo-banner-copy {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-.demo-badge {
+/* Compact Interactive Demo controls (sidebar pill, mobile chip & modal) */
+.demo-pill-sidebar {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
   border-radius: 999px;
-  background: rgba(255, 214, 128, 0.16);
+  background: rgba(255, 214, 128, 0.12);
   color: #ffdf96;
-  font-weight: 650;
-  font-size: 11.5px;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-.demo-banner-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
-}
-.demo-reset-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 223, 150, 0.35);
-  background: rgba(255, 255, 255, 0.06);
-  color: #f7f4e9;
   font-size: 12px;
   font-weight: 560;
-  cursor: pointer;
+  transition: background 0.15s ease;
 }
-.demo-reset-btn:hover:not(:disabled) {
-  background: rgba(255, 223, 150, 0.16);
+.demo-pill-sidebar:hover {
+  background: rgba(255, 214, 128, 0.22);
 }
-.demo-gh-link {
+.demo-pill-mobile {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: #d6d9c9;
-  text-decoration: none;
-  font-size: 12px;
-  font-weight: 540;
-}
-.demo-gh-link:hover {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #2a3325;
   color: #ffdf96;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.demo-modal-body {
+  display: grid;
+  gap: 14px;
+}
+.demo-modal-presets,
+.demo-modal-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.demo-modal-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  font-weight: 560;
 }
 
-@media (max-width: 720px) {
-  .demo-banner {
-    padding: 8px 14px;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
+/* Fixed asset market valuation & calibration */
+.asset-market-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  font-size: 12px;
+  color: var(--soft);
+  margin: 10px 0 4px;
+}
+.asset-delta-pos {
+  color: var(--positive);
+}
+.asset-delta-neg {
+  color: var(--danger);
+}
+.calibrate-current-strip {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+.calibrate-current-strip > div {
+  display: grid;
+  gap: 2px;
+}
+.calibrate-current-strip span {
+  font-size: 12px;
+  color: var(--soft);
+}
+.calibrate-current-strip strong {
+  font-size: 15px;
+}
+.calibrate-preview {
+  display: grid;
+  gap: 4px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+.calibrate-preview span {
+  font-size: 12px;
+  color: var(--soft);
+}
+.calibrate-preview strong {
+  font-size: 16px;
+}
+.calibrate-preview.is-pos strong {
+  color: var(--positive);
+}
+.calibrate-preview.is-neg strong {
+  color: var(--danger);
+}
+.calibrate-preview small {
+  font-size: 12px;
+  color: var(--soft);
+  line-height: 1.45;
 }
 
 /* Mobile dual-mode onboarding */

@@ -12,7 +12,8 @@ It runs as a single Bun + Hono + SQLite + React process with built-in authentica
 
 - **Strict double-entry core**: Every transaction posts balanced integer minor-unit legs in SQLite (WAL mode) with foreign keys and atomic writes.
 - **Configurable base currency & multi-currency wallets**: Choose any ISO-4217 base currency (including 0-decimal currencies like `JPY`) on an empty ledger via `TOPAZ_BASE_CURRENCY` or **Settings** (locked once the first journal entry exists). Track native balances in any currency, lock dated FX rates on entry, handle estimated foreign card spends with markup, and reconcile actual bank statements (`Settle`).
-- **Fixed assets & month-start depreciation**: Track devices and gear as capital expenditure (CapEx) instead of distorting monthly budgets, with automatic monthly Straight-Line or accelerated Sum-of-Years' Digits (SYD) depreciation posted on the 1st of each month (so ledger book value and asset valuation stay strictly identical with zero mid-month drift), disposal PnL, and interactive value curves.
+- **Fixed assets, market valuation & month-start depreciation**: Track depreciating gear as CapEx with automatic Straight-Line or accelerated SYD depreciation posted on the 1st of each month (zero mid-month drift), track appreciating or market-priced assets like homes and gold as **Market-Valued** (no depreciation), and **calibrate current market price** (`ASSET_REVALUE`) on any asset anytime via unrealized PnL without distorting cashflow or daily budget.
+- **Long-term liabilities (`LOAN`)**: Track mortgages and auto loans separately from revolving credit cards — excluded from liquid runway and FIRE investable capital, included in net worth and comparative balance sheets, with clean principal-transfer vs. interest-expense splitting.
 - **Recurring subscriptions & Fixed Monthly Burn (`/subscriptions`)**: Manage weekly, monthly, quarterly, semiannual, yearly, or custom-month subscriptions with due/trial alerts, optional auto-posting, and essential vs. discretionary tagging. Multi-month subscriptions record full cashflow on charge date (`excludeFromBudget`) while amortizing their monthly equivalent into the monthly budget bar without double-counting, and roll up with active asset depreciation into a single **Fixed Monthly Burn** baseline.
 - **Regular budget vs. one-off expenses**: Separate recurring monthly spending from extraordinary one-off outlays (`excludeFromBudget`) and CapEx while keeping full cashflow and accrual statements exact.
 - **Annual & period financial report (`/report`)**: Net worth bridge waterfall, monthly cashflow & net worth pulse, parent/child expense breakdown, comparative balance sheet with liquidity runway, fixed-asset chronicle, one-click Markdown export, and print/PDF styling.
@@ -38,7 +39,7 @@ It runs as a single Bun + Hono + SQLite + React process with built-in authentica
 
 ### Option 1: Try in Browser (Zero Install)
 
-Open **[https://topaz-demo.pages.dev](https://topaz-demo.pages.dev)** — it runs the real Topaz ledger engine in-browser on SQLite WASM with pre-seeded data (switch between `CNY` and `USD` presets in the top banner, test subscriptions, depreciation, FIRE stress tests, and reset anytime).
+Open **[https://topaz-demo.pages.dev](https://topaz-demo.pages.dev)** — it runs the real Topaz ledger engine in-browser on SQLite WASM with pre-seeded household data including a primary residence, mortgage, appliances, subscriptions, and investments (click the **Demo** pill in the sidebar footer to switch between `CNY` and `USD` presets or reset anytime).
 
 ### Option 2: Docker (GHCR or Docker Compose — Recommended)
 

@@ -113,6 +113,7 @@ const GROUP_META: Record<BalanceSheetGroupKey, { label: string; color: string }>
   RECEIVABLE: { label: "Receivables", color: "#78828a" },
   FIXED: { label: "Fixed assets (net)", color: "#4e7076" },
   CREDIT_LIABILITIES: { label: "Credit & liabilities", color: "#b54534" },
+  LONG_TERM_LIABILITIES: { label: "Loans & mortgages", color: "#8f3f3a" },
 };
 
 /* ============================================================
@@ -1284,7 +1285,13 @@ function FixedAssetsCard({ report }: { report: PeriodReportData }) {
                 <div className="asset-item-title">
                   <strong>{item.name}</strong>
                   <span className="asset-item-sub">
-                    {item.purchaseDate} · {item.deprMethod === "SYD" ? "SYD" : "SL"} · {statusLabel}
+                    {item.purchaseDate} ·{" "}
+                    {item.deprMethod === "MARKET_VALUED"
+                      ? t("Market valued")
+                      : item.deprMethod === "SYD"
+                        ? "SYD"
+                        : "SL"}{" "}
+                    · {statusLabel}
                   </span>
                 </div>
                 <div className="asset-item-nums">

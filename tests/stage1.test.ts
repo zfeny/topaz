@@ -70,7 +70,7 @@ test("liquid and liability openings, operating income/expense and transfers reco
   expect(cashflow().operating).toBe(1700);
   expect(accrual()).toEqual({ operatingIncome: 2000, operatingExpense: 300, regularExpense: 300, extraordinaryExpense: 0, depreciation: 0, disposalPnl: 0, netIncome: 1700 });
   expect(getBalanceSheet(db, jan)).toEqual({ liquid: { CASH: 9600, SAVING: 400, CHECKING: 2000, CREDIT: -1800 },
-    liquidNetWorth: 10200, receivable: 600, investmentNet: 0, fixedNet: 0, netWorth: 10800 });
+    liquidNetWorth: 10200, receivable: 600, investmentNet: 0, fixedNet: 0, loanNet: 0, netWorth: 10800 });
   expect(getBalanceSheet(db, "2023-12-31").netWorth).toBe(0);
 });
 

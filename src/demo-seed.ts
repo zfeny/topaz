@@ -100,6 +100,14 @@ export function seedDemoLedger(db: DB, asOfDate: string = ledgerDate(), baseCurr
   db.insert(accounts)
     .values([
       {
+        id: "demo-mortgage",
+        name: txt("住房公积金与商贷", "Home Mortgage"),
+        rootType: roots.LOAN,
+        subtype: "LOAN",
+        currency: baseCurrency,
+        includeInLiquid: false,
+      },
+      {
         id: "demo-cd-locked",
         name: txt("三年期大额存单（锁定期）", "3Y Term Deposit (Locked)"),
         rootType: roots.SAVING,
@@ -145,6 +153,29 @@ export function seedDemoLedger(db: DB, asOfDate: string = ledgerDate(), baseCurr
   const amt = (cnyMinor: number, usdMinor: number) => (usd ? usdMinor : cnyMinor);
 
   // 1. 家庭期初资产（5 个月前）
+  postIntent(db, {
+    type: "OPENING",
+    kind: "ACCOUNT",
+    entryDate: startDate,
+    description: txt("期初余额 · 住房公积金与商贷", "Opening balance · Home Mortgage"),
+    accountId: "demo-mortgage",
+    amountMinor: amt(125_000_000, 31_000_000),
+  });
+  const home = postIntent(db, {
+    type: "OPENING",
+    kind: "ASSET",
+    entryDate: startDate,
+    openingMonth: startMonth,
+    description: txt("期初房产建账 · 自住房（三居室）", "Opening property · Primary Residence"),
+    asset: {
+      name: txt("自住房（三居室）", "Primary Residence (Home)"),
+      purchaseDate: `${shiftYm(startMonth, -24)}-15`,
+      purchasePriceMinor: amt(280_000_000, 52_000_000),
+      deprMethod: "MARKET_VALUED",
+      usefulLifeMonths: 1,
+      salvageValueMinor: 0,
+    },
+  });
   postIntent(db, {
     type: "OPENING",
     kind: "ACCOUNT",
@@ -212,15 +243,23 @@ export function seedDemoLedger(db: DB, asOfDate: string = ledgerDate(), baseCurr
     const isCurrent = ym === curMonth;
     const todayDay = Number(asOfDate.slice(8, 10));
 
-    // 房贷月供 / 住房与物业水电
+    // 房贷月供拆分：本金偿还（转账冲减房贷负债）+ 利息与物业水电燃气（日常支出）
     if (!isCurrent || todayDay >= 1) {
+      postIntent(db, {
+        type: "TRANSFER",
+        entryDate: dateInMonth(ym, 3, asOfDate),
+        description: txt("房贷月供 · 本金偿还", "Mortgage principal repayment"),
+        fromAccountId: "checking",
+        toAccountId: "demo-mortgage",
+        amountMinor: amt(420_000, 115_000),
+      });
       postIntent(db, {
         type: "EXPENSE",
         entryDate: dateInMonth(ym, 3, asOfDate),
-        description: txt("房贷月供与物业水电燃气", "Mortgage, HOA & utilities"),
+        description: txt("房贷利息与物业水电燃气", "Mortgage interest, HOA & utilities"),
         paymentAccountId: "checking",
         expenseAccountId: "expense-01",
-        amountMinor: amt(680_000, 235_000),
+        amountMinor: amt(260_000, 120_000),
       });
     }
 
@@ -361,8 +400,19 @@ export function seedDemoLedger(db: DB, asOfDate: string = ledgerDate(), baseCurr
     },
   });
 
-  // 补齐截至当月月初的固定资产折旧
+  // 补齐截至当月月初的固定资产折旧（按市价估值的房产自动跳过）
   processDepreciation(db, curMonth, false);
+
+  // 房产市价校准（按小区近期成交均价调整账面净值，不干扰现金流与月度消费预算）
+  if (home.assetId) {
+    postIntent(db, {
+      type: "ASSET_REVALUE",
+      entryDate: dateInMonth(m3, 20, asOfDate),
+      description: txt("二手房小区成交均价校准", "Neighborhood comparable sale valuation"),
+      assetId: home.assetId,
+      targetMarketValueMinor: amt(268_000_000, 53_500_000),
+    });
+  }
 
   // 6. 投资组合市值重估（与现金流隔离）
   postIntent(db, {
@@ -382,7 +432,7 @@ export function seedDemoLedger(db: DB, asOfDate: string = ledgerDate(), baseCurr
 
   // 7. 家庭月度预算、FIRE 安全垫与消费储蓄罐
   updateUserSettings(db, {
-    monthlyBudgetMinor: amt(1_450_000, 420_000),
+    monthlyBudgetMinor: amt(1_050_000, 320_000),
     defaultPaymentAccountId: "checking",
     defaultDepreciationMethod: "STRAIGHT_LINE",
   });

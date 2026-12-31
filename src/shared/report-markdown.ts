@@ -39,7 +39,8 @@ const groupLabels: Record<"en" | "zh-CN", Record<BalanceSheetGroupKey, string>> 
     RESTRICTED_SAVINGS: "Non-liquid savings",
     RECEIVABLE: "Receivables",
     FIXED: "Fixed assets (net)",
-    CREDIT_LIABILITIES: "Credit & liabilities",
+    CREDIT_LIABILITIES: "Credit cards",
+    LONG_TERM_LIABILITIES: "Loans & mortgages",
   },
   "zh-CN": {
     LIQUID_ASSETS: "可动用现金与银行",
@@ -47,7 +48,8 @@ const groupLabels: Record<"en" | "zh-CN", Record<BalanceSheetGroupKey, string>> 
     RESTRICTED_SAVINGS: "非流动储蓄",
     RECEIVABLE: "应收款项",
     FIXED: "固定资产净值",
-    CREDIT_LIABILITIES: "信用卡与负债",
+    CREDIT_LIABILITIES: "信用卡账单",
+    LONG_TERM_LIABILITIES: "房贷与长期负债",
   },
 };
 

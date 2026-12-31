@@ -8,6 +8,7 @@ const roles = {
   CHECKING: "Checking",
   SAVING: "Saving",
   CREDIT: "Credit cards",
+  LOAN: "Loans & mortgages",
   RECEIVABLE: "Receivable",
   INVESTMENT: "Investment",
   OPERATING_EXPENSE: "Expenses",
@@ -56,8 +57,9 @@ export function AddAccount({
   const currencyOptions = [...new Set([baseCurrency, ...COMMON_CURRENCIES])];
 
   const isCategory = subtype === "OPERATING_EXPENSE" || subtype === "OPERATING_INCOME";
-  const effectivePreset = isCategory ? "SINGLE" : preset;
-  const global = !isCategory && ["NO_MARKUP", "STANDARD", "CUSTOM"].includes(effectivePreset);
+  const isLoan = subtype === "LOAN";
+  const effectivePreset = isCategory || isLoan ? "SINGLE" : preset;
+  const global = !isCategory && !isLoan && ["NO_MARKUP", "STANDARD", "CUSTOM"].includes(effectivePreset);
   const canToggleLiquid = ["CASH", "CHECKING", "SAVING", "CREDIT"].includes(subtype);
   const parentCandidates = isCategory
     ? accounts.filter((a) => !a.isArchived && a.subtype === subtype && !a.parentId)
@@ -121,7 +123,7 @@ export function AddAccount({
             onChange={(next) => {
               setSubtype(next);
               setParentId("");
-              if (next === "OPERATING_EXPENSE" || next === "OPERATING_INCOME") {
+              if (next === "OPERATING_EXPENSE" || next === "OPERATING_INCOME" || next === "LOAN") {
                 setPreset("SINGLE");
               } else if (global && !["CREDIT", "CHECKING", "CASH", "SAVING"].includes(next)) {
                 setPreset("SINGLE");
@@ -133,7 +135,7 @@ export function AddAccount({
             }))}
           />
         </label>
-        {!isCategory && (
+        {!isCategory && !isLoan && (
           <label>
             {t("Template")}
             <Select
@@ -174,6 +176,11 @@ export function AddAccount({
               ]}
             />
           </label>
+        )}
+        {isLoan && (
+          <small className="field-hint">
+            {t("Long-term debt such as a mortgage or auto loan. Excluded from liquid runway; reduces net worth.")}
+          </small>
         )}
         {canToggleLiquid && (
           <label className="toggle-row">

@@ -1,10 +1,24 @@
 import { useState } from "react";
-import { Box, CalendarCheck, LineChart, PiggyBank, Plus } from "lucide-react";
+import { Box, CalendarCheck, Home, LineChart, PiggyBank, Plus, Scale } from "lucide-react";
 import { useI18n, type Notice } from "./i18n";
-import { api, currentMonth, isFutureMonth, shiftMonth, today, useLoad, type Account, type GoalsOverview, type ValuedAsset } from "./data";
+import {
+  api,
+  currencyStep,
+  currentMonth,
+  decimalAmount,
+  isFutureMonth,
+  minorUnits,
+  shiftMonth,
+  today,
+  useLoad,
+  type Account,
+  type Bootstrap,
+  type GoalsOverview,
+  type ValuedAsset,
+} from "./data";
 import { EntryForm } from "./entry";
 import type { NavigateOptions } from "./nav";
-import { Alert, Modal } from "./ui";
+import { Alert, Form, Modal } from "./ui";
 
 type ScheduleRow = {
   period: number;
@@ -16,6 +30,7 @@ type ScheduleRow = {
 };
 
 function buildSchedule(asset: ValuedAsset, currentMonth: string): ScheduleRow[] {
+  if (asset.deprMethod === "MARKET_VALUED") return [];
   const basis = BigInt(asset.purchasePriceMinor - asset.salvageValueMinor);
   const n = BigInt(asset.usefulLifeMonths);
   const [startYear, startMonth] = asset.purchaseDate.slice(0, 7).split("-").map(Number);
@@ -55,18 +70,228 @@ function buildSchedule(asset: ValuedAsset, currentMonth: string): ScheduleRow[] 
   return rows;
 }
 
-function AssetDetailModal({
+function CalibrateAssetModal({
   asset,
   asOf,
   close,
+  done,
 }: {
   asset: ValuedAsset;
   asOf: string;
   close: () => void;
+  done: (message: Notice, entryDate?: string) => void;
+}) {
+  const { t, money, baseCurrency } = useI18n();
+  const [entryDate, setEntryDate] = useState(() => (asOf >= asset.purchaseDate ? asOf : today()));
+  const [target, setTarget] = useState(() => decimalAmount(asset.bookValueMinor, baseCurrency));
+  const [description, setDescription] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const step = currencyStep(baseCurrency);
+
+  let deltaMinor: number | null = null;
+  try {
+    if (target.trim() !== "") {
+      const parsed = minorUnits(target.trim(), baseCurrency);
+      if (parsed >= 0) deltaMinor = parsed - asset.bookValueMinor;
+    }
+  } catch {
+    deltaMinor = null;
+  }
+
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy) return;
+    setError("");
+    setBusy(true);
+    try {
+      const targetMarketValueMinor = minorUnits(target.trim(), baseCurrency);
+      if (targetMarketValueMinor < 0) throw new Error("Market value cannot be negative");
+      await api(`assets/${encodeURIComponent(asset.id)}/revalue`, {
+        entryDate,
+        description: description.trim() || t("Market price calibration"),
+        targetMarketValueMinor,
+      });
+      done("Asset valuation updated.", entryDate);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={t("Calibrate price · {value}", asset.name)} close={close} preventBackdropClose={busy}>
+      <Form className="entry-form" onSubmit={submit}>
+        <div className="calibrate-current-strip">
+          <div>
+            <span>{t("Purchase price")}</span>
+            <strong>{money(asset.purchasePriceMinor)}</strong>
+          </div>
+          <div>
+            <span>{t("Current book value")}</span>
+            <strong>{money(asset.bookValueMinor)}</strong>
+          </div>
+        </div>
+        <div className="form-grid">
+          <label>
+            {t("Current market value")} ({baseCurrency})
+            <input
+              autoFocus
+              required
+              type="number"
+              inputMode="decimal"
+              min="0"
+              step={step}
+              value={target}
+              onWheel={(e) => e.currentTarget.blur()}
+              onChange={(e) => setTarget(e.target.value)}
+            />
+          </label>
+          <label>
+            {t("Date")}
+            <input
+              required
+              type="date"
+              min={asset.purchaseDate}
+              value={entryDate}
+              onChange={(e) => setEntryDate(e.target.value)}
+            />
+          </label>
+        </div>
+        <label>
+          {t("Note")} <span className="muted">{t("(optional)")}</span>
+          <input
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder={t("e.g. Neighborhood recent comps / resale quote")}
+          />
+        </label>
+        {deltaMinor !== null && (
+          <div className={`calibrate-preview ${deltaMinor > 0 ? "is-pos" : deltaMinor < 0 ? "is-neg" : ""}`}>
+            <span>{t("Valuation adjustment")}</span>
+            <strong>
+              {deltaMinor > 0 ? "+" : ""}
+              {money(deltaMinor)}
+            </strong>
+            <small>
+              {t("Updates book value & net worth via unrealized gain/loss; cashflow and daily budget stay untouched.")}
+            </small>
+          </div>
+        )}
+        {error && <Alert>{error}</Alert>}
+        <button className="primary full-mobile-btn" disabled={busy}>
+          {t(busy ? "Saving…" : "Save valuation")}
+        </button>
+      </Form>
+    </Modal>
+  );
+}
+
+function AssetDetailModal({
+  asset,
+  asOf,
+  close,
+  onCalibrate,
+}: {
+  asset: ValuedAsset;
+  asOf: string;
+  close: () => void;
+  onCalibrate?: () => void;
 }) {
   const { t, date, money } = useI18n();
-  const currentMonth = asOf.slice(0, 7);
-  const schedule = buildSchedule(asset, currentMonth);
+  const isMarketValued = asset.deprMethod === "MARKET_VALUED";
+  const currentMonthStr = asOf.slice(0, 7);
+  const history = useLoad(
+    `asset-reval-history/${asset.id}/${asset.bookValueMinor}`,
+    () => api<Bootstrap["entries"]>(`entries?accountId=${encodeURIComponent(asset.deprAccountId)}`),
+    { keepPrevious: true },
+  );
+  const calibrations = (history.data ?? []).filter((e) => e.intentType === "ASSET_REVALUE");
+
+  if (isMarketValued) {
+    const delta = asset.bookValueMinor - asset.purchasePriceMinor;
+    const deltaPct = asset.purchasePriceMinor > 0 ? (delta / asset.purchasePriceMinor) * 100 : 0;
+    return (
+      <Modal title={asset.name} close={close} size="wide">
+        <div className="asset-detail-body">
+          <div className="asset-detail-summary">
+            <div>
+              <span>{t("Purchase price")}</span>
+              <strong>{money(asset.purchasePriceMinor)}</strong>
+            </div>
+            <div>
+              <span>{t("Current market value")}</span>
+              <strong>{money(asset.bookValueMinor)}</strong>
+            </div>
+            <div>
+              <span>{t("Unrealized gain / loss")}</span>
+              <strong className={delta > 0 ? "asset-delta-pos" : delta < 0 ? "asset-delta-neg" : ""}>
+                {delta > 0 ? "+" : ""}
+                {money(delta)} ({delta > 0 ? "+" : ""}
+                {deltaPct.toFixed(1)}%)
+              </strong>
+            </div>
+            <div>
+              <span>{t("Valuation method")}</span>
+              <strong>{t("Market valued")}</strong>
+            </div>
+          </div>
+          <div className="asset-curve-card">
+            <div className="asset-curve-meta">
+              <span>{t("Purchased {value}", date(asset.purchaseDate))}</span>
+              {onCalibrate && asset.status !== "DISPOSED" && (
+                <button type="button" className="secondary" onClick={onCalibrate}>
+                  <Scale size={14} />
+                  {t("Calibrate price")}
+                </button>
+              )}
+            </div>
+            <p className="sub" style={{ margin: "6px 0 0" }}>
+              {t("No monthly depreciation. Calibrate current market value anytime without affecting cashflow or daily budget.")}
+            </p>
+          </div>
+          <div className="asset-schedule-wrap">
+            {calibrations.length ? (
+              <table className="asset-schedule-table">
+                <thead>
+                  <tr>
+                    <th>{t("Date")}</th>
+                    <th>{t("Description")}</th>
+                    <th>{t("Valuation adjustment")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {calibrations.map((entry) => {
+                    const leg = entry.postings.find((p) => p.accountId === asset.deprAccountId);
+                    const change = leg?.baseAmount ?? 0;
+                    return (
+                      <tr key={entry.id}>
+                        <td>{date(entry.entryDate)}</td>
+                        <td>{entry.description}</td>
+                        <td className={change > 0 ? "asset-delta-pos" : change < 0 ? "asset-delta-neg" : ""}>
+                          <strong>
+                            {change > 0 ? "+" : ""}
+                            {money(change)}
+                          </strong>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            ) : (
+              <p className="sub" style={{ padding: "12px 4px" }}>
+                {t("No price calibrations recorded yet. Carried at original purchase price.")}
+              </p>
+            )}
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
+  const schedule = buildSchedule(asset, currentMonthStr);
   const points = [
     { x: 0, y: asset.purchasePriceMinor, ym: asset.purchaseDate.slice(0, 7) },
     ...schedule.map((row) => ({ x: row.period, y: row.netValue, ym: row.yearMonth })),
@@ -84,7 +309,7 @@ function AssetDetailModal({
     .map((p, i) => `${i === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(p.y).toFixed(1)}`)
     .join(" ");
   const areaPath = `${linePath} L${toX(points.length - 1).toFixed(1)},${(h - padY).toFixed(1)} L${toX(0).toFixed(1)},${(h - padY).toFixed(1)} Z`;
-  const currentIndex = points.findIndex((p) => p.ym === currentMonth);
+  const currentIndex = points.findIndex((p) => p.ym === currentMonthStr);
   const activePoint = currentIndex >= 0 ? points[currentIndex] : undefined;
 
   return (
@@ -96,8 +321,8 @@ function AssetDetailModal({
             <strong>{money(asset.purchasePriceMinor)}</strong>
           </div>
           <div>
-            <span>{t("Estimated value")}</span>
-            <strong>{money(asset.valuation.currentNetValue)}</strong>
+            <span>{t("Net book value")}</span>
+            <strong>{money(asset.bookValueMinor)}</strong>
           </div>
           <div>
             <span>{t("Accumulated depreciation")}</span>
@@ -209,6 +434,7 @@ export function Assets({
 }) {
   const { t, date, money } = useI18n();
   const [sell, setSell] = useState<ValuedAsset>();
+  const [calibrate, setCalibrate] = useState<ValuedAsset>();
   const [detail, setDetail] = useState<ValuedAsset>();
   const goalsState = useLoad(
     `asset-goals/${asOf}/${assets.length}`,
@@ -236,17 +462,21 @@ export function Assets({
         <div className="asset-grid">
           {assets.map((asset) => {
             const sold = !!asset.disposedDate && asset.disposedDate <= asOf;
+            const isMarketValued = asset.deprMethod === "MARKET_VALUED";
             const basis = asset.purchasePriceMinor - asset.salvageValueMinor;
             const percent = sold
               ? 100
               : basis
-                ? Math.round((asset.valuation.accumulatedDepreciation / basis) * 100)
+                ? Math.min(100, Math.max(0, Math.round((asset.valuation.accumulatedDepreciation / basis) * 100)))
                 : 0;
+            const marketDelta = asset.bookValueMinor - asset.purchasePriceMinor;
+            const marketPct =
+              asset.purchasePriceMinor > 0 ? (marketDelta / asset.purchasePriceMinor) * 100 : 0;
             return (
               <section className="panel asset" key={asset.id}>
                 <div className="section-heading">
-                  <span className="chip-icon sand">
-                    <Box size={19} />
+                  <span className={isMarketValued ? "chip-icon sage" : "chip-icon sand"}>
+                    {isMarketValued ? <Home size={19} /> : <Box size={19} />}
                   </span>
                   <span className="status">{t(sold ? "Sold" : asset.status === "IDLE" ? "Idle" : "Active")}</span>
                 </div>
@@ -256,37 +486,76 @@ export function Assets({
                   </button>
                 </h2>
                 <span className="sub">{t("Purchased {value}", date(asset.purchaseDate))}</span>
-                <dl>
-                  <div>
-                    <dt>{t("Purchase price")}</dt>
-                    <dd>{money(asset.purchasePriceMinor)}</dd>
-                  </div>
-                  <div>
-                    <dt>{t("Net book value")}</dt>
-                    <dd>{money(asset.bookValueMinor)}</dd>
-                  </div>
-                  <div>
-                    <dt>{t("Estimated value")}</dt>
-                    <dd>{money(asset.valuation.currentNetValue)}</dd>
-                  </div>
-                  <div>
-                    <dt>{t("Daily cost")}</dt>
-                    <dd>{t("{value}/day", money(asset.valuation.dailyCost))}</dd>
-                  </div>
-                </dl>
-                <div className="bar-labels">
-                  <span>{t(asset.deprMethod === "SYD" ? "Sum-of-years’ digits (SYD)" : "Straight-line")}</span>
-                  <b>{percent}%</b>
-                </div>
-                <div className="bar light">
-                  <span style={{ width: percent + "%" }} />
-                </div>
+                {isMarketValued ? (
+                  <>
+                    <dl>
+                      <div>
+                        <dt>{t("Purchase price")}</dt>
+                        <dd>{money(asset.purchasePriceMinor)}</dd>
+                      </div>
+                      <div>
+                        <dt>{t("Current market value")}</dt>
+                        <dd>{money(asset.bookValueMinor)}</dd>
+                      </div>
+                      <div>
+                        <dt>{t("Unrealized gain / loss")}</dt>
+                        <dd className={marketDelta > 0 ? "asset-delta-pos" : marketDelta < 0 ? "asset-delta-neg" : ""}>
+                          {marketDelta > 0 ? "+" : ""}
+                          {money(marketDelta)} ({marketDelta > 0 ? "+" : ""}
+                          {marketPct.toFixed(1)}%)
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>{t("Valuation method")}</dt>
+                        <dd>{t("Market valued")}</dd>
+                      </div>
+                    </dl>
+                    <div className="asset-market-note">
+                      <span>{t("Market valued")}</span>
+                      <span>{t("No monthly depreciation")}</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <dl>
+                      <div>
+                        <dt>{t("Purchase price")}</dt>
+                        <dd>{money(asset.purchasePriceMinor)}</dd>
+                      </div>
+                      <div>
+                        <dt>{t("Net book value")}</dt>
+                        <dd>{money(asset.bookValueMinor)}</dd>
+                      </div>
+                      <div>
+                        <dt>{t("Estimated value")}</dt>
+                        <dd>{money(asset.valuation.currentNetValue)}</dd>
+                      </div>
+                      <div>
+                        <dt>{t("Daily cost")}</dt>
+                        <dd>{t("{value}/day", money(asset.valuation.dailyCost))}</dd>
+                      </div>
+                    </dl>
+                    <div className="bar-labels">
+                      <span>{t(asset.deprMethod === "SYD" ? "Sum-of-years’ digits (SYD)" : "Straight-line")}</span>
+                      <b>{percent}%</b>
+                    </div>
+                    <div className="bar light">
+                      <span style={{ width: percent + "%" }} />
+                    </div>
+                  </>
+                )}
                 <div className="asset-card-actions">
                   <button type="button" className="secondary" onClick={() => setDetail(asset)}>
                     <LineChart size={15} />
-                    {t("Value schedule")}
+                    {t(isMarketValued ? "Valuation history" : "Value schedule")}
                   </button>
-                  {go && asset.status !== "DISPOSED" && (
+                  {asset.status !== "DISPOSED" && (
+                    <button type="button" className="secondary" onClick={() => setCalibrate(asset)}>
+                      <Scale size={14} />
+                      {t("Calibrate price")}
+                    </button>
+                  )}
+                  {go && !isMarketValued && asset.status !== "DISPOSED" && (
                     replacementByAsset.has(asset.id) ? (
                       <button
                         type="button"
@@ -335,7 +604,30 @@ export function Assets({
           </button>
         </div>
       )}
-      {detail && <AssetDetailModal asset={detail} asOf={asOf} close={() => setDetail(undefined)} />}
+      {detail && (
+        <AssetDetailModal
+          asset={detail}
+          asOf={asOf}
+          close={() => setDetail(undefined)}
+          onCalibrate={() => {
+            const targetAsset = detail;
+            setDetail(undefined);
+            setCalibrate(targetAsset);
+          }}
+        />
+      )}
+      {calibrate && (
+        <CalibrateAssetModal
+          asset={calibrate}
+          asOf={asOf}
+          close={() => setCalibrate(undefined)}
+          done={(msg, entryDate) => {
+            setCalibrate(undefined);
+            if (entryDate) onDisposedDate?.(entryDate);
+            done(msg);
+          }}
+        />
+      )}
       {sell && (
         <Modal title={t("Sell {value}", sell.name)} close={() => setSell(undefined)} preventBackdropClose>
           <EntryForm

@@ -259,7 +259,9 @@ export function EntryActions({
               {t(entry.excludeFromBudget ? "Include in daily budget" : "Remove from daily budget")}
             </button>
           )}
-          {entry.sourceIntentJson && entry.intentType !== "ASSET_DISPOSE" && (
+          {entry.sourceIntentJson &&
+            entry.intentType !== "ASSET_DISPOSE" &&
+            entry.intentType !== "ASSET_REVALUE" && (
             <button type="button" className="secondary" onClick={() => setMode("edit")}>
               {t("Edit")}
             </button>
@@ -269,7 +271,7 @@ export function EntryActions({
           </button>
         </>
       )}
-      {mode === "edit" && (
+      {mode === "edit" && entry.intentType !== "ASSET_REVALUE" && (
         <Modal title={t("Edit entry")} close={() => setMode(null)} preventBackdropClose>
           <EntryForm
             action={entry.intentType}
@@ -336,6 +338,17 @@ export function summarizeEntry(
     return {
       category: t(names.INVEST_REVALUE),
       account: labelOf(inv?.acct),
+      tone: delta > 0 ? ("income" as const) : delta < 0 ? ("expense" as const) : ("neutral" as const),
+      sign: delta > 0 ? ("+" as const) : delta < 0 ? ("-" as const) : ("" as const),
+    };
+  }
+  if (entry.intentType === "ASSET_REVALUE") {
+    const deprLeg = legs.find((l) => l.posting.accountId !== "unrealized-pnl");
+    const delta = deprLeg?.posting.baseAmount ?? 0;
+    const rawName = labelOf(deprLeg?.acct);
+    return {
+      category: t(names.ASSET_REVALUE),
+      account: rawName.replace(/ accumulated depreciation$/, ""),
       tone: delta > 0 ? ("income" as const) : delta < 0 ? ("expense" as const) : ("neutral" as const),
       sign: delta > 0 ? ("+" as const) : delta < 0 ? ("-" as const) : ("" as const),
     };

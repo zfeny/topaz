@@ -238,7 +238,7 @@ export async function prepareIntent(db: DB, intent: Intent) {
   const baseCurrency = getBaseCurrency(db);
   const quotes = new Map<string, number>();
   let table: RateTable | undefined;
-  if (intent.type === "OPENING" && intent.kind === "ASSET") return { quotes, table };
+  if ((intent.type === "OPENING" && intent.kind === "ASSET") || intent.type === "ASSET_REVALUE") return { quotes, table };
   const primary =
     "paymentAccountId" in intent
       ? intent.paymentAccountId

@@ -25,10 +25,15 @@ export function openDatabase(path: string) {
   }
   const sqlite = new Database(path, { create: true, strict: true });
   try {
-    sqlite.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL");
+    sqlite.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = OFF; PRAGMA journal_mode = WAL");
     if (isFileDb) restrictDbPermissions(path);
     const db = drizzle(sqlite);
     migrate(db, { migrationsFolder: resolve(import.meta.dir, "../../drizzle") });
+    sqlite.exec("PRAGMA foreign_keys = ON");
+    const fkViolations = sqlite.query("PRAGMA foreign_key_check").all();
+    if (fkViolations.length > 0) {
+      throw new Error(`Foreign key integrity check failed after migration (${fkViolations.length} rows)`);
+    }
     if (isFileDb) restrictDbPermissions(path);
     return db;
   } catch (error) {

@@ -47,6 +47,7 @@ export type Notice =
   | "Entry settled."
   | "Budget flag updated."
   | "Asset sale recorded."
+  | "Asset valuation updated."
   | "Report copied to clipboard."
   | "Markdown downloaded."
   | "Retirement plan saved."
@@ -979,6 +980,40 @@ const zhCN: Record<string, string> = {
   Amortized: "按月摊销",
   day: "天",
   "Cut discretionary subs (−{value}/mo)": "砍掉非刚需订阅（省 {value}/月）",
+  // Loans, market-valued fixed assets, price calibration & compact Demo controls
+  "Loans & mortgages": "房贷与长期负债",
+  Loans: "房贷/贷款",
+  "No loan balances": "暂无贷款余额",
+  "View loans": "查看房贷与贷款",
+  "Long-term debt such as a mortgage or auto loan. Excluded from liquid runway; reduces net worth.":
+    "适用于房贷、车贷等长期负债；不计入流动安全垫，直接扣减总净资产。",
+  "Credit cards & loans: enter a positive opening balance for existing debt.":
+    "信用卡与房贷/贷款：已有欠款请直接填正数（系统自动记为负债）。",
+  "Asset valuation": "资产市值校准",
+  "Asset valuation updated.": "资产价格已校准。",
+  "Valuation & depreciation": "估值与折旧方式",
+  "Market valued · no depreciation (e.g. home, gold)": "按市价估值 · 不折旧（房产、黄金等）",
+  "Market valued": "按市价估值",
+  "No monthly depreciation": "不计提月折旧",
+  "No monthly depreciation. Calibrate current market value anytime without affecting cashflow or daily budget.":
+    "不计提月折旧；随时可按最新市价校准，仅调整账面净值，不干扰现金流与日常预算。",
+  "Calibrate price": "校准价格",
+  "Calibrate price · {value}": "校准价格 · {value}",
+  "Current book value": "当前账面价值",
+  "Market price calibration": "资产市价校准",
+  "e.g. Neighborhood recent comps / resale quote": "如：小区近期成交均价 / 二手估价",
+  "Valuation adjustment": "本次估值调差",
+  "Updates book value & net worth via unrealized gain/loss; cashflow and daily budget stay untouched.":
+    "差额记入未实现损益，实时更新净资产，完全不影响当月现金流与日常消费预算。",
+  "Save valuation": "保存新估值",
+  "Unrealized gain / loss": "账面浮盈 / 浮亏",
+  "Valuation method": "估值方式",
+  "Valuation history": "估值校准记录",
+  "No price calibrations recorded yet. Carried at original purchase price.":
+    "尚未做过价格校准，目前按原始购入价列示。",
+  Demo: "演示模式",
+  "CNY Household": "中国家庭示例 (CNY)",
+  "USD Household": "海外家庭示例 (USD)",
 };
 
 const formatters = {

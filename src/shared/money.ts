@@ -1,4 +1,4 @@
-export const methods = ["STRAIGHT_LINE", "SYD"] as const;
+export const methods = ["STRAIGHT_LINE", "SYD", "MARKET_VALUED"] as const;
 const SUPPORTED_CURRENCIES: ReadonlySet<string> = new Set(
   typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("currency") : [],
 );

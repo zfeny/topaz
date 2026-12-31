@@ -5,6 +5,7 @@ import {
   Banknote,
   BookOpen,
   Box,
+  Building2,
   ChartNoAxesColumnIncreasing,
   ChevronDown,
   ChevronRight,
@@ -42,6 +43,7 @@ const groups = {
   Checking: Landmark,
   Saving: Coins,
   "Credit cards": CreditCard,
+  "Loans & mortgages": Building2,
   Receivable: Receipt,
   Investment: ChartNoAxesColumnIncreasing,
   "Fixed assets": Box,
@@ -55,6 +57,7 @@ const roles: Record<Account["subtype"], Group> = {
   CHECKING: "Checking",
   SAVING: "Saving",
   CREDIT: "Credit cards",
+  LOAN: "Loans & mortgages",
   RECEIVABLE: "Receivable",
   INVESTMENT: "Investment",
   FIXED_ORIG: "Fixed assets",
@@ -66,7 +69,7 @@ const roles: Record<Account["subtype"], Group> = {
   DISPOSAL_PNL: "System accounts",
   UNREALIZED_PNL: "System accounts",
 };
-const financial: Group[] = ["Cash", "Checking", "Saving", "Credit cards", "Receivable", "Investment"];
+const financial: Group[] = ["Cash", "Checking", "Saving", "Credit cards", "Loans & mortgages", "Receivable", "Investment"];
 const categoryGroups: Group[] = ["Expenses", "Income"];
 function groupLabel(group: Group): Label {
   return group === "Income" ? "Income categories" : group;
@@ -76,6 +79,7 @@ const subtypeForGroup: Partial<Record<Group, Account["subtype"]>> = {
   Checking: "CHECKING",
   Saving: "SAVING",
   "Credit cards": "CREDIT",
+  "Loans & mortgages": "LOAN",
   Receivable: "RECEIVABLE",
   Investment: "INVESTMENT",
   Expenses: "OPERATING_EXPENSE",
@@ -237,7 +241,7 @@ export function AccountsWorkspace({
       )
     : rawAccounts;
   const otherAssetsNet =
-    sheet.netWorth - (sheet.liquidNetWorth + sheet.investmentNet + sheet.fixedNet);
+    sheet.netWorth - (sheet.liquidNetWorth + sheet.investmentNet + sheet.fixedNet + (sheet.loanNet ?? 0));
   const isHistorical = month !== currentMonth();
 
   // Compute sticky scroll anchor cleanly without bouncing back to page top.
@@ -569,6 +573,12 @@ export function AccountsWorkspace({
                 <dt>{t("Fixed")}</dt>
                 <dd>{money(sheet.fixedNet)}</dd>
               </div>
+              {(sheet.loanNet ?? 0) !== 0 && (
+                <div>
+                  <dt>{t("Loans")}</dt>
+                  <dd>{money(sheet.loanNet ?? 0)}</dd>
+                </div>
+              )}
               {otherAssetsNet !== 0 && (
                 <div>
                   <dt>{t("Other assets")}</dt>
@@ -741,6 +751,12 @@ export function AccountsWorkspace({
                 <span>{t("Fixed")}</span>
                 <b>{money(sheet.fixedNet)}</b>
               </div>
+              {(sheet.loanNet ?? 0) !== 0 && (
+                <div>
+                  <span>{t("Loans")}</span>
+                  <b>{money(sheet.loanNet ?? 0)}</b>
+                </div>
+              )}
               {otherAssetsNet !== 0 && (
                 <div>
                   <span>{t("Other assets")}</span>

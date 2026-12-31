@@ -115,9 +115,9 @@ export function transactionsCsv(entries: Bootstrap["entries"], accounts: Account
   ];
   const lines = entries.map((entry) => {
     let baseTotal = entryTotalMinor(entry);
-    if (entry.intentType === "INVEST_REVALUE") {
-      const invLine = entry.postings.find((p) => p.accountId !== "unrealized-pnl");
-      if (invLine) baseTotal = invLine.baseAmount;
+    if (entry.intentType === "INVEST_REVALUE" || entry.intentType === "ASSET_REVALUE") {
+      const targetLine = entry.postings.find((p) => p.accountId !== "unrealized-pnl");
+      if (targetLine) baseTotal = targetLine.baseAmount;
     } else if (entry.intentType === "OPENING") {
       const openEq = entry.postings.find((p) => p.accountId === "opening-equity");
       if (openEq) baseTotal = -openEq.baseAmount;

@@ -19,6 +19,7 @@ export type Intent = Meta & (
   | ({ type: "TRANSFER"; fromAccountId: string; toAccountId: string; toFxRate?: number } & Money)
   | ({ type: "ASSET_BUY"; paymentAccountId: string; asset: AssetInput } & Spend)
   | { type: "ASSET_DISPOSE"; assetId: string; receiptAccountId: string; proceedsMinor: number; fxRate?: number }
+  | { type: "ASSET_REVALUE"; assetId: string; targetMarketValueMinor: number }
   | { type: "INVEST_REVALUE"; accountId: string; targetMarketValueMinor: number; fxRate?: number }
   | ({ type: "OPENING"; kind: "ACCOUNT"; accountId: string } & Money)
   | { type: "OPENING"; kind: "ASSET"; openingMonth: string; asset: AssetInput & Terms }
@@ -32,7 +33,7 @@ function rateFor(db: DB, currency: string, date: string, baseCurrency: string, o
   requireThat(rate !== undefined && Number.isFinite(rate) && rate > 0, `Missing or invalid ${currency}/${baseCurrency} rate for ${date}`);
   return rate;
 }
-const funds: readonly Account["subtype"][] = [...liquidTypes, "RECEIVABLE", "INVESTMENT"];
+const funds: readonly Account["subtype"][] = [...liquidTypes, "LOAN", "RECEIVABLE", "INVESTMENT"];
 function role(db: DB, id: string, types: readonly Account["subtype"][]) {
   const account = getAccount(db, id);
   requireThat(!account.isArchived && types.includes(account.subtype), `Invalid or archived account for this intent: ${id}`);
@@ -117,7 +118,7 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
         return post(flow, [source, opposite(source, to, intent.toFxRate)]);
       }
       case "ASSET_BUY": {
-        const payment = paymentLine(account(intent.paymentAccountId, liquidTypes), intent);
+        const payment = paymentLine(account(intent.paymentAccountId, [...liquidTypes, "LOAN"]), intent);
         const asset = createAsset(tx, { ...intent.asset, purchaseDate: date, purchasePriceMinor: -payment.baseAmount }, null, baseCurrency);
         return post("CAPEX", [base(asset.origAccountId, asset.purchasePriceMinor), payment], asset);
       }
@@ -137,6 +138,22 @@ export function postIntent(db: DB, intent: Intent, entryId?: string) {
           preDisposalMonth: asset.lastDeprMonth, preDisposalStatus: asset.status }).where(eq(fixedAssets.id, asset.id)).run();
         tx.update(accounts).set({ isArchived: true }).where(inArray(accounts.id, [asset.origAccountId, asset.deprAccountId])).run();
         return result;
+      }
+      case "ASSET_REVALUE": {
+        requireThat(integer(intent.targetMarketValueMinor) >= 0, "Negative target value");
+        const asset = getAsset(tx, intent.assetId);
+        requireThat(asset.status !== "DISPOSED" && date >= asset.purchaseDate, "Invalid revaluation date or asset already disposed");
+        const later = tx.select({ id: journalEntries.id }).from(journalEntries)
+          .innerJoin(postings, eq(postings.entryId, journalEntries.id))
+          .where(and(
+            eq(postings.accountId, asset.deprAccountId),
+            eq(journalEntries.intentType, "ASSET_REVALUE"),
+            gt(journalEntries.entryDate, date),
+          )).get();
+        requireThat(!later, "Reverse later asset market calibration first");
+        const currentBook = integer(balance(tx, asset.origAccountId, date) + balance(tx, asset.deprAccountId, date));
+        const delta = integer(intent.targetMarketValueMinor - currentBook);
+        return post("NON_CASH", [base(asset.deprAccountId, delta), base("unrealized-pnl", -delta)], asset);
       }
       case "INVEST_REVALUE": {
         requireThat(integer(intent.targetMarketValueMinor) >= 0, "Negative target value");

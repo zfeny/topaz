@@ -29,7 +29,7 @@ export function pendingDepreciation(assets: Bootstrap["assets"], month: string) 
 // Preserved export for compatibility; used in compact form on Overview.
 export function NetWorth({ sheet }: { sheet: Sheet }) {
   const { t, money, liquidName } = useI18n();
-  const otherAssets = sheet.netWorth - (sheet.liquidNetWorth + sheet.investmentNet + sheet.fixedNet);
+  const otherAssets = sheet.netWorth - (sheet.liquidNetWorth + sheet.investmentNet + sheet.fixedNet + (sheet.loanNet ?? 0));
   return (
     <>
       <div className="section-heading">
@@ -89,6 +89,14 @@ export function NetWorth({ sheet }: { sheet: Sheet }) {
             )}
           </section>
         ))}
+        {(sheet.loanNet ?? 0) !== 0 && (
+          <section className="panel worth">
+            <div className="worth-head">
+              <h3>{t("Loans & mortgages")}</h3>
+            </div>
+            <strong className="stat">{money(sheet.loanNet ?? 0)}</strong>
+          </section>
+        )}
         {otherAssets !== 0 && (
           <section className="panel worth">
             <div className="worth-head">
@@ -118,9 +126,10 @@ function WealthHero({
   go: (url: string, opts?: NavigateOptions) => void;
 }) {
   const { t, date, money, liquidName, displayCurrency, setDisplayCurrency } = useI18n();
-  type Bucket = "liquid" | "invest" | "fixed" | "other";
+  type Bucket = "liquid" | "invest" | "fixed" | "loan" | "other";
   const [openBucket, setOpenBucket] = useState<Bucket | null>(null);
-  const otherAssets = sheet.netWorth - (sheet.liquidNetWorth + sheet.investmentNet + sheet.fixedNet);
+  const loanNet = sheet.loanNet ?? 0;
+  const otherAssets = sheet.netWorth - (sheet.liquidNetWorth + sheet.investmentNet + sheet.fixedNet + loanNet);
 
   const toggleBucket = (bucket: Bucket) =>
     setOpenBucket((prev) => (prev === bucket ? null : bucket));
@@ -139,6 +148,12 @@ function WealthHero({
     .map((a) => ({ id: a.id, name: a.name, value: a.bookValueMinor }))
     .sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
 
+  const loanRows = accounts
+    .filter((a) => a.subtype === "LOAN")
+    .map((a) => ({ id: a.id, name: a.name, value: balOf(a) }))
+    .filter((r) => r.value !== 0)
+    .sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+
   const otherRows = accounts
     .filter(
       (a) =>
@@ -149,7 +164,10 @@ function WealthHero({
     .filter((r) => r.value !== 0)
     .sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
 
-  const activeBucket = openBucket === "other" && otherAssets === 0 ? null : openBucket;
+  const activeBucket =
+    (openBucket === "other" && otherAssets === 0) || (openBucket === "loan" && loanNet === 0)
+      ? null
+      : openBucket;
 
   return (
     <section className="wealth-hero" aria-label={t("Net worth as of {value}", date(asOf))}>
@@ -196,6 +214,9 @@ function WealthHero({
             { key: "liquid" as const, label: "Liquid", value: sheet.liquidNetWorth },
             { key: "invest" as const, label: "Invest", value: sheet.investmentNet },
             { key: "fixed" as const, label: "Fixed", value: sheet.fixedNet },
+            ...(loanNet !== 0
+              ? [{ key: "loan" as const, label: "Loans", value: loanNet }]
+              : []),
             ...(otherAssets !== 0
               ? [{ key: "other" as const, label: "Other assets", value: otherAssets }]
               : []),
@@ -290,6 +311,37 @@ function WealthHero({
               onClick={() => go("/accounts?tab=assets", { scroll: "top" })}
             >
               {t("View fixed assets")} <ArrowRight size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeBucket === "loan" && (
+        <div className="wealth-drawer">
+          {loanRows.length ? (
+            <div className="wealth-liquid-detail">
+              {loanRows.map((row) => (
+                <button
+                  key={row.id}
+                  type="button"
+                  className="wealth-drawer-row"
+                  onClick={() => go(`/accounts?accountId=${encodeURIComponent(row.id)}`, { scroll: "top" })}
+                >
+                  <span>{row.name}</span>
+                  <b>{money(row.value)}</b>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="wealth-drawer-empty">{t("No loan balances")}</p>
+          )}
+          <div className="wealth-drawer-foot">
+            <button
+              type="button"
+              className="wealth-drawer-link"
+              onClick={() => go("/accounts?group=" + encodeURIComponent("Loans & mortgages"), { scroll: "top" })}
+            >
+              {t("View loans")} <ArrowRight size={13} />
             </button>
           </div>
         </div>

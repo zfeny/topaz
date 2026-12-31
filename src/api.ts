@@ -137,7 +137,7 @@ export const backupSnapshotSchema = z.object({
     baseCurrency: z.string().regex(/^[A-Z]{3}$/).refine(isValidCurrency, "Invalid ISO-4217 currency code").optional(),
     monthlyBudgetMinor: z.int().nonnegative().optional(),
     defaultPaymentAccountId: z.string().optional(),
-    defaultDepreciationMethod: z.enum(methods).optional(),
+    defaultDepreciationMethod: z.enum(["STRAIGHT_LINE", "SYD"]).optional(),
     fxProvider: z.enum(fxProviders).optional(),
     fxCustomUrl: z.string().max(500).optional(),
   }).optional(),
@@ -238,7 +238,7 @@ export function registerApiRoutes(app: Hono, db: DB) {
     ]).parse(await jsonBody(c));
     const rootType = roots[input.subtype];
     requireThat(
-      [...liquidTypes, "INVESTMENT", "RECEIVABLE", "OPERATING_EXPENSE", "OPERATING_INCOME"].includes(input.subtype),
+      [...liquidTypes, "LOAN", "INVESTMENT", "RECEIVABLE", "OPERATING_EXPENSE", "OPERATING_INCOME"].includes(input.subtype),
       "System and fixed-asset accounts are managed by the ledger",
     );
     if (input.parentId) {
@@ -492,7 +492,7 @@ export function registerApiRoutes(app: Hono, db: DB) {
       baseCurrency: z.string().regex(/^[A-Z]{3}$/).refine(isValidCurrency, "Invalid ISO-4217 currency code").optional(),
       monthlyBudgetMinor: z.int().nonnegative().optional(),
       defaultPaymentAccountId: z.string().optional(),
-      defaultDepreciationMethod: z.enum(methods).optional(),
+      defaultDepreciationMethod: z.enum(["STRAIGHT_LINE", "SYD"]).optional(),
       fxProvider: z.enum(fxProviders).optional(),
       fxCustomUrl: z.string().max(500).optional(),
     }).parse(await jsonBody(c));
@@ -539,6 +539,22 @@ export function registerApiRoutes(app: Hono, db: DB) {
       assetId: c.req.param("id"),
     };
     return c.json(await writeIntent(intent), 201);
+  });
+  app.post("/api/assets/:id/revalue", async c => {
+    const body = z.strictObject({
+      entryDate: date,
+      description: z.string().trim().min(1).max(160),
+      targetMarketValueMinor: z.int().nonnegative(),
+      tags: z.array(z.string()).optional(),
+    }).parse(await jsonBody(c));
+    return c.json(
+      await writeIntent({
+        type: "ASSET_REVALUE",
+        assetId: c.req.param("id"),
+        ...body,
+      }),
+      201,
+    );
   });
   app.post("/api/assets/run-depreciation", async c => {
     const { yearMonth, dryRun } = z.strictObject({ yearMonth: month, dryRun: z.boolean().optional() }).parse(await jsonBody(c));

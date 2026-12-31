@@ -201,13 +201,28 @@ describe("local WASM engine & binary SQLite parity", () => {
 
       const entries = listEntries(db);
       const assets = listAssets(db, testDate);
+      const accts = listAccounts(db);
       const unsettled = entries.filter((e) => e.settlementStatus === "ESTIMATED");
       expect(entries.length).toBeGreaterThan(35);
-      expect(assets.length).toBe(2);
+      expect(assets.length).toBe(3);
+      expect(assets.some((a) => a.deprMethod === "MARKET_VALUED")).toBe(true);
+      expect(accts.some((a) => a.subtype === "LOAN" && !a.includeInLiquid)).toBe(true);
       expect(unsettled.length).toBe(1);
       expect(unsettled[0]!.spentCurrency).toBe("USD");
 
       const report = getPeriodReport(db, `${testDate.slice(0, 7)}-01`, testDate);
+      const b = report.bridge;
+      expect(
+        b.openingNetWorth +
+          b.operatingIncome +
+          b.regularExpense +
+          b.extraordinaryExpense +
+          b.investmentRevaluation +
+          b.realizedFx +
+          b.depreciation +
+          b.disposalPnl +
+          b.openingAdjustments,
+      ).toBe(b.closingNetWorth);
       expect(report.bridge.closingNetWorth).toBeGreaterThan(0);
       rawDb.close();
     }

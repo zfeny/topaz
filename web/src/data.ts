@@ -182,7 +182,7 @@ export function currencyStep(currency: string): string {
 }
 
 export const funds = (a: Account) =>
-  !a.isArchived && ["CASH", "CHECKING", "SAVING", "CREDIT", "RECEIVABLE", "INVESTMENT"].includes(a.subtype);
+  !a.isArchived && ["CASH", "CHECKING", "SAVING", "CREDIT", "LOAN", "RECEIVABLE", "INVESTMENT"].includes(a.subtype);
 export const payment = (a: Account) =>
   !a.isArchived && ["CASH", "CHECKING", "SAVING", "CREDIT"].includes(a.subtype);
 
@@ -192,6 +192,7 @@ export const names = {
   TRANSFER: "Transfer",
   ASSET_BUY: "Asset purchase",
   ASSET_DISPOSE: "Asset sale",
+  ASSET_REVALUE: "Asset valuation",
   DEPRECIATION: "Depreciation",
   INVEST_REVALUE: "Investment update",
   OPENING: "Opening balance",
