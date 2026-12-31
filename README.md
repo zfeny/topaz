@@ -1,62 +1,62 @@
 # Topaz
 
-English | [简体中文](README_zh.md)
+简体中文 | [English](README_en.md)
 
-**[Try Live Interactive Demo →](https://topaz-demo.pages.dev)** *(runs 100% locally in your browser via SQLite WASM — zero server required, one-click `CNY` / `USD` sample ledger switch)*
+**[在线交互演示 →](https://topaz-demo.pages.dev)** *（100% 浏览器本地 SQLite WASM 运行，无需后端，侧边栏底部支持一键切换 `CNY` / `USD` 家庭示例账本与重置）*
 
-Topaz is a self-hosted & offline-first personal double-entry ledger with configurable base currency, multi-currency wallets, foreign-currency card settlement, month-start fixed-asset depreciation (Straight-Line & SYD), recurring subscriptions with multi-month budget amortization, accrual & cashflow analytics, FIRE survival runway modeling, and print-ready financial reports.
+Topaz 是一款可自托管、也支持离线优先的个人复式记账与固定资产折旧系统：支持可配置本位币（默认 CNY，空账本可任选任意 ISO-4217 币种）、多币种钱包、全币种卡外币暂估与账单结算、固定资产月初直线/加速折旧、房产市价估值与价格校准、房贷与长期负债、周期订阅与年付月均预算摊销、权责与现金流双重视角统计、FIRE 退休安全垫测算，以及可打印/导出 Markdown 的年度与周期财务报告。
 
-It runs as a single Bun + Hono + SQLite + React process with built-in authentication, a bilingual (EN / 简体中文) responsive web UI, an offline-first Android APK (with optional Topaz Server or E2EE WebDAV sync), an HTTP CLI, and a guarded Streamable HTTP MCP server for AI agents.
+整个应用以 Bun + Hono + SQLite + React 单进程运行，自带默认启用的访问鉴权、中英文响应式界面、离线优先 Android 客户端（支持 Topaz 服务端或端到端加密 WebDAV 同步）、纯 HTTP CLI，以及面向 AI Agent 的受保护 Streamable HTTP MCP 接口。
 
-## Highlights
+## 核心特性
 
-- **Strict double-entry core**: Every transaction posts balanced integer minor-unit legs in SQLite (WAL mode) with foreign keys and atomic writes.
-- **Configurable base currency & multi-currency wallets**: Choose any ISO-4217 base currency (including 0-decimal currencies like `JPY`) on an empty ledger via `TOPAZ_BASE_CURRENCY` or **Settings** (locked once the first journal entry exists). Track native balances in any currency, lock dated FX rates on entry, handle estimated foreign card spends with markup, and reconcile actual bank statements (`Settle`).
-- **Fixed assets, market valuation & month-start depreciation**: Track depreciating gear as CapEx with automatic Straight-Line or accelerated SYD depreciation posted on the 1st of each month (zero mid-month drift), track appreciating or market-priced assets like homes and gold as **Market-Valued** (no depreciation), and **calibrate current market price** (`ASSET_REVALUE`) on any asset anytime via unrealized PnL without distorting cashflow or daily budget.
-- **Long-term liabilities (`LOAN`)**: Track mortgages and auto loans separately from revolving credit cards — excluded from liquid runway and FIRE investable capital, included in net worth and comparative balance sheets, with clean principal-transfer vs. interest-expense splitting.
-- **Recurring subscriptions & Fixed Monthly Burn (`/subscriptions`)**: Manage weekly, monthly, quarterly, semiannual, yearly, or custom-month subscriptions with due/trial alerts, optional auto-posting, and essential vs. discretionary tagging. Multi-month subscriptions record full cashflow on charge date (`excludeFromBudget`) while amortizing their monthly equivalent into the monthly budget bar without double-counting, and roll up with active asset depreciation into a single **Fixed Monthly Burn** baseline.
-- **Regular budget vs. one-off expenses**: Separate recurring monthly spending from extraordinary one-off outlays (`excludeFromBudget`) and CapEx while keeping full cashflow and accrual statements exact.
-- **Annual & period financial report (`/report`)**: Net worth bridge waterfall, monthly cashflow & net worth pulse, parent/child expense breakdown, comparative balance sheet with liquidity runway, fixed-asset chronicle, one-click Markdown export, and print/PDF styling.
-- **Retirement milestones (FIRE), survival runway & sinking funds (`/goals`)**: Track Lean / Standard / Coast / custom FIRE milestones from real accrual burn and investable FI capital, stress-test layered layoff survival runway (liquid vs. bear-market discounted investments, expense cuts, one-click "Cut discretionary subs", severance, side-income break-even), and manage consumption sinking funds with audit-ready allocation ledgers, fixed-asset wear watermarks, and one-click `ASSET_BUY` / `EXPENSE` fulfillment.
-- **Offline-first Android app & E2EE sync**: Run the full SQLite engine locally on Android (signed APKs published on [GitHub Releases](https://github.com/zfeny/topaz/releases), Obtainium-friendly). Keep data local-only, sync with your self-hosted Topaz server, or sync through any WebDAV server with client-side **AES-256-GCM + PBKDF2-SHA256 (210k iterations)** encryption.
-- **CLI & MCP ready**: Scriptable HTTP CLI (`bin/topaz`) and Streamable HTTP MCP endpoint (`/mcp`) with dry-run previews and single-use confirmation tokens for high-value or structural writes.
+- **严谨复式记账底座**：每笔流水在 SQLite（WAL 模式）内以整数最小货币单位原子记入借贷平衡分录，强制外键与整型边界校验。
+- **可配置本位币与多币种全币种卡**：默认 `CNY`，空账本可在环境变量 `TOPAZ_BASE_CURRENCY` 或**设置**页自由选择任意 ISO-4217 本位币（含 `JPY` 等零小数币种），录入首笔流水后自动锁定防漂移；支持多币种原币余额追踪、历史汇率锁定、全币种本位币卡外币暂估（含货转费率）与出账单后的 `账单结算` 对账。
+- **固定资产、房产市价估值与价格校准**：设备类资产走资本开支（CapEx）并支持每月 1 日自动计提直线/加速（SYD）折旧（月中零误差）；房产、黄金等支持设为**按市价估值**（不计提月折旧），且任意固定资产均可随时**校准当前市价**（`ASSET_REVALUE`），差额走未实现损益实时更新净资产，完全不干扰当月现金流与日常消费预算。
+- **房贷与长期负债（`LOAN`）**：与信用卡严格分离，不挤占流动安全垫与 FIRE 可投资净值，直接扣减总净资产并单列于资产负债表「房贷与长期负债」，支持月供拆分为本金偿还转账 + 利息支出。
+- **周期订阅管理与「固定月烧」（`/subscriptions`）**：支持周/月/季/半年/年/自定义月订阅，提供到期与试用提醒、可选自动入账及刚需/非刚需标记。季度/半年/年付等跨月订阅在扣款日如实计入当月现金流并自动标记不占日常预算（`excludeFromBudget`），同时按月均等额摊入「本月预算」进度条（不与月付订阅重复统计），并与在用固定资产月折旧汇总为**固定月烧**（Fixed Monthly Burn）基线。
+- **日常预算与专项偶发分离**：通过 `excludeFromBudget` 将医疗、礼金等偶发大额从月度日常预算中剥离，同时在现金流与权责报表中完整保留全量收支。
+- **年度 / 周期财务报告（`/report`）**：包含净资产变动桥瀑布图、月度收支与净资产脉搏图、父子两级支出结构排行、资产负债表期初期末对比与应急月数（Runway）、固定资产折旧年鉴、一键复制/下载 Markdown 以及 A4 打印/PDF 排版。
+- **退休里程碑（FIRE）、生存安全垫与消费储蓄罐（`/goals`）**：基于真实权责开销（日常支出 + 固定资产折旧）与可生息资产动态测算 Lean / 标准 / Coast / 自定义 FIRE 里程碑与复利轨迹；内置分层「生存安全垫与裁员压力测试」沙盒（活钱层、投资回撤折价层、冻结资产透明剔除、一键「停掉非刚需订阅」、裁员紧缩/N+1/副业止血测算）；支持带划拨流水的消费储蓄罐、绑定固定资产显示折旧损耗水位线，以及一键拉起 `ASSET_BUY` / `EXPENSE` 记账核销。
+- **离线优先 Android 端与端到端加密同步**：手机端内置完整 SQLite WASM 引擎（正式签名 APK 发布于 [GitHub Releases](https://github.com/zfeny/topaz/releases)，支持 Obtainium 自动追更）。可纯本地离线使用，也可随时接入自建 Topaz 服务端或任意 WebDAV 网盘（客户端 **AES-256-GCM + PBKDF2-SHA256 210,000 次迭代** 加密后再上传）。
+- **CLI 与 MCP 护栏**：提供纯 HTTP 命令行工具（`bin/topaz`）和 Streamable HTTP MCP 端点（`/mcp`），支持只读 `dryRun` 预览与绑定意图的一次性确认令牌。
 
-## Screenshots
+## 界面预览
 
-| Overview & Net Worth | Annual / Period Financial Report |
+| 总览与净资产 | 年度 / 周期财务报告 |
 | --- | --- |
 | ![Overview](docs/screenshots/01-overview.png) | ![Financial Report](docs/screenshots/02-report.png) |
 
-| Ledger & Card Settlement | Fixed-Asset Value Curve & Schedule |
+| 流水明细与外币账单结算 | 固定资产残值曲线与分期表 |
 | --- | --- |
 | ![Ledger](docs/screenshots/03-ledger.png) | ![Fixed Assets Schedule](docs/screenshots/04-fixed-assets-schedule.png) |
 
-| Goals, FIRE Milestones & Sinking Funds | Mobile UI |
+| 退休里程碑与消费储蓄罐 | 移动端视图 |
 | --- | --- |
 | ![Goals & FIRE](docs/screenshots/06-goals.png) | <img src="docs/screenshots/05-mobile-overview.png" alt="Mobile Overview" width="360" /> |
 
-## Quick Start
+## 快速开始
 
-### Option 1: Try in Browser (Zero Install)
+### 方式一：浏览器直接体验（零安装）
 
-Open **[https://topaz-demo.pages.dev](https://topaz-demo.pages.dev)** — it runs the real Topaz ledger engine in-browser on SQLite WASM with pre-seeded household data including a primary residence, mortgage, appliances, subscriptions, and investments (click the **Demo** pill in the sidebar footer to switch between `CNY` and `USD` presets or reset anytime).
+访问 **[https://topaz-demo.pages.dev](https://topaz-demo.pages.dev)**，浏览器本地加载完整 SQLite WASM 账本引擎与预置家庭示例数据（含自住房、房贷、家电设备、周期订阅与定投；点击侧边栏底部「演示模式」按钮可一键切换 `CNY` / `USD` 家庭账本或随时重置）。
 
-### Option 2: Docker (GHCR or Docker Compose — Recommended)
+### 方式二：Docker 镜像或 Docker Compose（推荐）
 
-Pull the multi-arch (`amd64` / `arm64`) image directly from GitHub Container Registry:
+直接拉取 GitHub Container Registry 多架构（`amd64` / `arm64`）官方镜像：
 
 ```sh
 docker run -d --name topaz \
   -p 127.0.0.1:10412:10412 \
   -v topaz-data:/data \
-  -e TOPAZ_BASE_CURRENCY=USD \
-  -e TOPAZ_TZ_OFFSET_HOURS=0 \
+  -e TOPAZ_BASE_CURRENCY=CNY \
+  -e TOPAZ_TZ_OFFSET_HOURS=8 \
   ghcr.io/zfeny/topaz:latest
 
 docker logs topaz
 ```
 
-Or build and run with Docker Compose:
+或使用 Docker Compose 本地构建运行：
 
 ```sh
 git clone https://github.com/zfeny/topaz.git
@@ -65,21 +65,21 @@ docker compose up -d
 docker compose logs topaz
 ```
 
-Open `http://127.0.0.1:10412`. On first start, Topaz creates `/data/topaz.sqlite` (`0600`), runs migrations, seeds default accounts once, and prints the generated access token once in the logs (also persisted at `/data/topaz.sqlite.auth-token` with `0600` permissions). To set your own token or base currency, uncomment `TOPAZ_AUTH_TOKEN` / `TOPAZ_BASE_CURRENCY` in `docker-compose.yml`.
+浏览器访问 `http://127.0.0.1:10412`。首次启动时，Topaz 会自动创建 `/data/topaz.sqlite`（权限 `0600`）、执行数据库迁移、一次性初始化默认科目，并在日志中一次性打印自动生成的访问令牌（同时持久化写入 `/data/topaz.sqlite.auth-token`，权限 `0600`）。如需固定自定义令牌或本位币，取消 `docker-compose.yml` 中 `TOPAZ_AUTH_TOKEN` / `TOPAZ_BASE_CURRENCY` 的注释即可。
 
-### Option 3: Run locally with Bun (1.2+)
+### 方式三：使用 Bun 本地运行（要求 Bun 1.2+）
 
-On a minimal Debian/Ubuntu server, make sure `git`, `curl`, `unzip`, and `ca-certificates` are installed before installing [Bun](https://bun.sh):
+在精简版 Debian/Ubuntu 主机上，安装 [Bun](https://bun.sh) 前请确保已安装 `git`、`curl`、`unzip` 与 `ca-certificates`：
 
 ```sh
-# Debian/Ubuntu prerequisites (if missing)
+# Debian/Ubuntu 基础依赖（如缺失）
 sudo apt-get update && sudo apt-get install -y git curl unzip ca-certificates
 
-# Install Bun and add it to PATH
+# 安装 Bun 并加入 PATH
 curl -fsSL https://bun.sh/install | bash
 export PATH="$HOME/.bun/bin:$PATH"
 
-# Clone, build, and start Topaz
+# 克隆仓库、构建并启动 Topaz
 git clone https://github.com/zfeny/topaz.git
 cd topaz
 bun install --frozen-lockfile
@@ -87,44 +87,44 @@ bun run build
 bun start
 ```
 
-Open `http://127.0.0.1:10412`. On startup (and every six hours thereafter), Topaz automatically catches up any due month-start fixed-asset depreciation and due `autoPost` subscriptions.
+访问 `http://127.0.0.1:10412`。每次启动（以及之后每 6 小时），Topaz 会自动补齐截至当月月初的固定资产折旧，以及已到期的自动入账周期订阅。
 
-### Option 4: Offline-First Android APK
+### 方式四：Android 离线优先客户端
 
-Download the signed `topaz-v*.apk` from [GitHub Releases](https://github.com/zfeny/topaz/releases) (also works with [Obtainium](https://github.com/ImranR98/Obtainium) for automatic updates). No server is required to get started; you can optionally enable Topaz Server sync or E2EE WebDAV sync anytime in **Settings**.
+前往 [GitHub Releases](https://github.com/zfeny/topaz/releases) 下载正式签名的 `topaz-v*.apk`（可直接配合 [Obtainium](https://github.com/ImranR98/Obtainium) 自动更新）。安装即可离线记账，无需搭建服务器；后续随时可在**设置**页开启 Topaz 服务端或端到端加密 WebDAV 同步。
 
-### Production Notes (Reverse Proxy, Systemd & Upgrades)
+### 生产部署建议（反向代理、常驻与升级）
 
-- **Reverse proxy**: Topaz runs over plain HTTP (`HOST=127.0.0.1`). When terminating TLS in Nginx/Caddy/Cloudflare Tunnel, forward `Host` and `X-Forwarded-Proto: https` (used for `/mcp` origin verification and `Secure` cookies).
-- **Upgrading**: Stop Topaz, back up your SQLite file (or export JSON), pull the new image or code (`git pull && bun install --frozen-lockfile && bun run build`), and restart — Drizzle migrations apply automatically on startup.
+- **反向代理**：Topaz 仅监听纯 HTTP（`HOST=127.0.0.1`）。若前置 Nginx / Caddy / Cloudflare Tunnel 终止 TLS，请透传 `Host` 与 `X-Forwarded-Proto: https`（用于 `/mcp` 来源校验与 `Secure` Cookie）。
+- **升级**：先停服并备份 SQLite（或导出 JSON 备份），拉取新镜像或源码（`git pull && bun install --frozen-lockfile && bun run build`）后重启，启动时会自动执行增量数据库迁移。
 
-## Configuration
+## 环境变量
 
-| Environment variable | Default | Purpose |
+| 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `HOST` | `127.0.0.1` | Bind address (`0.0.0.0` in Docker) |
-| `PORT` | `10412` | HTTP listening port |
-| `TOPAZ_DB` | `topaz.sqlite` | SQLite database path (parent directories auto-created) |
-| `TOPAZ_BASE_CURRENCY` | `CNY` | Default ISO-4217 base currency for fresh empty ledgers (e.g. `USD`, `EUR`, `JPY`, `GBP`; also configurable in Settings before first entry) |
-| `TOPAZ_TZ_OFFSET_HOURS` | `0` | UTC offset for depreciation, subscriptions, and FX date cutoffs (supports fractional hours, e.g. `8`, `5.5`) |
-| `TOPAZ_AUTH_TOKEN` | Auto-generated (`<db>.auth-token`) | Access token protecting the web UI, `/api/*`, and `/mcp` |
-| `TOPAZ_DISABLE_AUTH` | `false` | Set `true` only when protected by an external Zero Trust gateway or isolated loopback |
-| `TOPAZ_ENABLE_MCP` | `true` | Set `false` to disable the `/mcp` endpoint when AI agent integration is not needed |
-| `TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR` | `100000` | Guard threshold in base-currency minor units (`0` disables the amount threshold; structural intents still require confirmation) |
-| `FX_FEED_URL` | Open ExchangeRate-API base-currency feed | Override the default live FX feed URL (can also switch providers in Settings) |
+| `HOST` | `127.0.0.1` | 监听地址（Docker 内默认 `0.0.0.0`） |
+| `PORT` | `10412` | HTTP 监听端口 |
+| `TOPAZ_DB` | `topaz.sqlite` | SQLite 数据库文件路径（自动创建父目录） |
+| `TOPAZ_BASE_CURRENCY` | `CNY` | 全新空账本的默认 ISO-4217 本位币（如 `USD`、`EUR`、`JPY`；首笔流水前也可在设置页切换） |
+| `TOPAZ_TZ_OFFSET_HOURS` | `0` | 折旧、周期订阅与汇率日期切分所使用的 UTC 偏移小时数（支持小数，如 `8`、`5.5`） |
+| `TOPAZ_AUTH_TOKEN` | 自动生成（`<db>.auth-token`） | 保护 Web UI、`/api/*` 与 `/mcp` 的访问令牌 |
+| `TOPAZ_DISABLE_AUTH` | `false` | 仅当外层已有 Zero Trust 网关或严格本机回环隔离时可设为 `true` |
+| `TOPAZ_ENABLE_MCP` | `true` | 不需要 AI Agent 接入时可设为 `false` 关闭 `/mcp` 端点 |
+| `TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR` | `100000` | 受保护写入的金额二次确认阈值（本位币最小整数单位；`0` 关闭金额阈值，结构性意图仍需确认） |
+| `FX_FEED_URL` | 公开 ExchangeRate-API 本位币汇率源 | 覆盖默认实时汇率源地址（也可直接在设置页切换在线源） |
 
-Online FX rate feeds default to the free public ExchangeRate-API feed for your base currency and can be switched anytime in **Settings** between ExchangeRate-API, Frankfurter (ECB), Currency-API (jsDelivr CDN), a custom public/self-hosted URL, or Manual/Offline mode. All API amounts use integer minor units. **Settings** stores server-side preferences (base currency, monthly budget, default payment account, default depreciation method, FX provider) and includes full CSV export plus complete JSON backup & atomic restore.
+在线汇率默认使用免费公开的 ExchangeRate-API 对应本位币源，可在**设置**页随时切换为 Frankfurter（欧洲央行）、Currency-API（jsDelivr CDN）、自定义公开/自建 URL 或纯手动离线模式。所有 API 金额均采用最小整数货币单位。**设置**页内置服务端持久化偏好（本位币、月度预算、默认付款账户、默认折旧方式、在线汇率源）、带专项/账户/分类/原币外币列的 CSV 导出，以及完整 JSON 备份与原子恢复。
 
-## Access, Authentication, Security & MCP
+## 鉴权、安全与 MCP 接入
 
-See [SECURITY.md](SECURITY.md) for the security architecture and vulnerability reporting policy.
+完整安全边界与漏洞反馈说明见 [SECURITY.md](SECURITY.md)。
 
-Authentication is **enabled by default**:
+鉴权**默认开启**：
 
-- **Web UI**: prompts for the access token and sets an `HttpOnly` signed session cookie (`topaz_session`).
-- **HTTP API & MCP**: pass `Authorization: Bearer <token>` on `/api/*` and `/mcp` (only `/healthz` and `/api/auth/*` are public).
+- **Web UI**：输入访问令牌后签发 `HttpOnly` 会话 Cookie（`topaz_session`）。
+- **HTTP API & MCP**：在 `/api/*` 和 `/mcp` 请求头携带 `Authorization: Bearer <token>`（仅 `/healthz` 与 `/api/auth/*` 公开）。
 
-Configure a Streamable HTTP MCP client at `http://127.0.0.1:10412/mcp`:
+配置 Streamable HTTP MCP 客户端指向 `http://127.0.0.1:10412/mcp`：
 
 ```http
 POST /mcp HTTP/1.1
@@ -133,20 +133,20 @@ Content-Type: application/json
 Accept: application/json, text/event-stream
 ```
 
-> **Note**: Streamable HTTP MCP requires the `Accept: application/json, text/event-stream` header on every POST request.
+> **注意**：Streamable HTTP MCP 要求每次 POST 请求都必须携带 `Accept: application/json, text/event-stream` 请求头。
 
-Available MCP tools (`tools/list`): `topaz_list_accounts`, `topaz_list_entries`, `topaz_post_intent`, `topaz_list_assets`, `topaz_run_depreciation`, `topaz_get_reports`, and `topaz_get_goals_overview`.
+可用工具（`tools/list`）：`topaz_list_accounts`、`topaz_list_entries`、`topaz_post_intent`、`topaz_list_assets`、`topaz_run_depreciation`、`topaz_get_reports`、`topaz_get_goals_overview`。
 
-### Write Guardrails
+### 写入护栏
 
-- Use `dryRun: true` with `topaz_post_intent` or `topaz_run_depreciation` for a read-only preview.
-- `OPENING`, `ASSET_DISPOSE`, and `INVEST_REVALUE` always require explicit confirmation; a nonzero `TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR` also guards large amounts, manual FX rates, and foreign-card actuals.
-- When `requiresConfirm: true`, review the preview with the user, then resubmit the **exact same intent** with `confirm: true` and the returned single-use `confirmToken` (valid for 5 minutes) without `dryRun`.
-- For expenses and asset buys, supply either `amountMinor` or the pair `spentCurrency` + `spentAmountMinor`, never both.
+- 调用 `topaz_post_intent` 或 `topaz_run_depreciation` 时可传 `dryRun: true` 进行只读预览。
+- `OPENING`、`ASSET_DISPOSE`、`ASSET_REVALUE`、`INVEST_REVALUE` 始终需要二次确认；当 `TOPAZ_MCP_CONFIRM_THRESHOLD_MINOR > 0` 时，大额记账、手动汇率与外币卡实际入账同样触发确认。
+- 当返回 `requiresConfirm: true` 时，需向用户核对预览，随后提交**完全一致的意图**并附带 `confirm: true` 与返回的一次性 `confirmToken`（5 分钟有效，且不带 `dryRun`）。
+- 支出与购置资产意图只能提供 `amountMinor` 或 `spentCurrency` + `spentAmountMinor` 二选一，不可混传。
 
-## CLI
+## CLI 命令行
 
-With Bun on your `PATH` and the server running, use `./bin/topaz` (HTTP-only; never touches SQLite directly):
+在服务端运行且 Bun 位于 `PATH` 时，可使用 `./bin/topaz`（纯 HTTP 通信，不直连 SQLite）：
 
 ```sh
 export PATH="$PWD/bin:$PATH"
@@ -163,40 +163,40 @@ topaz depreciate --dry-run --json
 topaz export --out snapshot.json
 topaz restore --in snapshot.json --confirm
 
-# Preview and post an expense via stdin
+# 通过 stdin 预览记一笔支出
 echo '{"type":"EXPENSE","entryDate":"2026-12-27","description":"Lunch","paymentAccountId":"cash","expenseAccountId":"expense-01","amountMinor":3500}' \
   | topaz post --stdin --dry-run --json
 ```
 
-If running in Docker, execute CLI commands inside the container (the auto-generated token lives at `/data/topaz.sqlite.auth-token`):
+若使用 Docker Compose 运行，可在容器内直接调用 CLI（自动生成的令牌位于 `/data/topaz.sqlite.auth-token`）：
 
 ```sh
 docker compose exec -e TOPAZ_AUTH_TOKEN_FILE=/data/topaz.sqlite.auth-token topaz ./bin/topaz health --json
 ```
 
-URL resolves from `--url` or `TOPAZ_URL` (default `http://127.0.0.1:${PORT:-10412}`). Credentials resolve in order: `--token`, `TOPAZ_AUTH_TOKEN`, `--token-file`, `TOPAZ_AUTH_TOKEN_FILE`, and `~/.config/topaz/cli.env`.
+服务地址按 `--url` → `TOPAZ_URL` → `http://127.0.0.1:${PORT:-10412}` 解析；凭据按 `--token` → `TOPAZ_AUTH_TOKEN` → `--token-file` → `TOPAZ_AUTH_TOKEN_FILE` → `~/.config/topaz/cli.env` 解析。
 
-Exit codes: `0` success (including previews), `1` config/network/API error, `2` usage error, `4` confirmation required (full preview + `confirmToken` printed on stdout).
+退出码：`0` 成功（含预览）、`1` 配置/网络/API 失败、`2` 用法错误、`4` 需要二次确认（stdout 输出完整预览与 `confirmToken`）。
 
-## Backup & Restore
+## 备份与恢复
 
-- **JSON Backup / Restore**: Export a complete ledger snapshot from **Settings → Export JSON Backup** or `topaz export --out snapshot.json`, and restore it atomically via **Settings → Restore JSON Backup** or `topaz restore --in snapshot.json --confirm`.
-- **SQLite Cold Copy**: Stop the server and copy `topaz.sqlite` (along with `-wal` / `-shm` if present).
+- **JSON 备份与恢复**：可通过 **设置 → 导出 JSON 备份** 或 `topaz export --out snapshot.json` 导出完整快照，再通过 **设置 → 从 JSON 备份恢复** 或 `topaz restore --in snapshot.json --confirm` 原子覆盖恢复。
+- **SQLite 冷备**：停服后直接复制 `topaz.sqlite`（如存在 `-wal` / `-shm` 一并复制）。
 
-## Migrating from ezBookkeeping
+## 从 ezBookkeeping 迁移
 
-Topaz includes a migration script for importing an existing ezBookkeeping SQLite database:
+仓库内置迁移脚本，可将现有 ezBookkeeping SQLite 数据库导入 Topaz：
 
 ```sh
 bun run scripts/migrate-ezbk.ts --source /path/to/ezbookkeeping.db --target /path/to/topaz.sqlite
 ```
 
-## Development & Verification
+## 开发与校验
 
 ```sh
 bun run tsc --noEmit && bun run build && bun run build:demo && bun run build:mobile && bun test
 ```
 
-## License
+## 开源协议
 
 [MIT](LICENSE)
