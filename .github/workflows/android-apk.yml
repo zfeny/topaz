@@ -63,7 +63,21 @@ jobs:
             TAG="v${PKG_VERSION}.${GITHUB_RUN_NUMBER}"
           fi
           VERSION_NAME="${TAG#v}"
-          VERSION_CODE="$((10000 + GITHUB_RUN_NUMBER))"
+          VERSION_CODE="$(VERSION_NAME="$VERSION_NAME" bun -e '
+            const raw = (process.env.VERSION_NAME || "").trim();
+            const core = raw.split("-")[0];
+            const parts = core.split(".").map((n) => Number.parseInt(n, 10));
+            if (parts.length < 3 || parts.length > 4 || parts.some((n) => !Number.isInteger(n) || n < 0)) {
+              console.error(`Invalid semver VERSION_NAME: ${raw}`);
+              process.exit(1);
+            }
+            const [major, minor, patch, build = 0] = parts;
+            if (minor > 99 || patch > 99 || build > 999) {
+              console.error(`Version segment out of range for Android versionCode: ${raw}`);
+              process.exit(1);
+            }
+            console.log(major * 10_000_000 + minor * 100_000 + patch * 1_000 + build);
+          ')"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
